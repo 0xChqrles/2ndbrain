@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
-import { profileIds } from '../harness/knowledge.js';
+import { profileAliases, profileIds } from '../harness/knowledge.js';
 
 export const pairKind = z.enum(['observed', 'reported', 'inferred']);
 const profile = z.string().regex(/^people\/[^/\n]+\.md$/);
@@ -26,11 +26,11 @@ function markdown(wt: string, dir: string) {
 }
 
 export function profileIndex(wt: string) {
-  const profiles = new Map<string, { title: string; ids: string[] }>();
+  const profiles = new Map<string, { title: string; ids: string[]; aliases: string[] }>();
   for (const path of markdown(wt, 'people')) {
     const body = readFileSync(join(wt, path), 'utf8');
     const title = /^# (.+)$/m.exec(body)?.[1];
-    if (title) profiles.set(path, { title, ids: profileIds(body) });
+    if (title) profiles.set(path, { title, ids: profileIds(body), aliases: profileAliases(body) });
   }
   return profiles;
 }

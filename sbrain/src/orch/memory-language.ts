@@ -11,3 +11,9 @@ Keep required headings (including "Essentials"), tags, identifiers, citations, J
 export const noteLanguage = `Write the internal note in natural French using the owner's vocabulary. Prefer standard French
 terminology. Preserve names, code, verbatim quotes and due_text in their original language.
 This applies only to the note, never to outgoing messages.`;
+
+// Truth and relevance are separate decisions. Corrections can resolve a conflict without setting the agenda.
+export const correctionGuidance = `Use explicit owner corrections to resolve contradictions, disambiguate people
+or fill relevant gaps. Choose topics and their importance independently from the underlying evidence.
+Do not quote or list corrections, repeat their framing, or treat their recency, repetition or detail as importance.
+Do not use a correction alone to infer a pattern or trait. Never attribute a clarification to an unrelated record.`;

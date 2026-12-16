@@ -1,6 +1,7 @@
 // The Knowledge section of the web cockpit (issue #103; INTERFACE.md §11.1): explore what the system remembers, follow
 // it to its evidence, see how it changed, inspect what recall would give an agent, and flag or correct it.
 //
+//   life.ts       the figures drawn from the records: days, orbit, pulse (no route of its own)
 //   explore.ts    /knowledge, /knowledge/search, /knowledge/browse, /knowledge/doc, /knowledge/record, /knowledge/person
 //   relations.ts  /knowledge/relations, /knowledge/timeline, /knowledge/history, /knowledge/candidate
 //   inspector.ts  /knowledge/recall
@@ -16,6 +17,8 @@ import * as feedback from './feedback.js';
 import * as inspector from './inspector.js';
 import * as relations from './relations.js';
 import { BASE_CSS, BASE_JS } from './layout.js';
+
+export { splitChrome } from './layout.js';
 
 const MODULES = [explore, relations, inspector, feedback] as const;
 

@@ -319,13 +319,19 @@ function graph(center: string, conns: readonly Connection[], all: readonly Conne
   const nodes = others.map(({ o }) => {
     const p = pos.get(o);
     if (!p) return '';
+    // The name sits outside the orbit, away from the centre, so no line crosses it.
+    const out = p.y < cy - 1 ? -20 : 30;
     return `<a href="${esc(href('/knowledge/relations', { path: o, view: 'graph', kind }, state))}" class="k-g-link"><title>${name(o)}</title>
-<circle class="k-g-node" cx="${p.x}" cy="${p.y}" r="18"/><text class="k-g-label" x="${p.x}" y="${p.y + 34}" text-anchor="middle">${cut(o)}</text></a>`;
+<circle class="k-g-node" cx="${p.x}" cy="${p.y}" r="9"/><text class="k-g-label" x="${p.x}" y="${p.y + out}" text-anchor="middle">${cut(o)}</text></a>`;
   }).join('');
   const middle = `<a href="${esc(href('/knowledge/person', { path: center }, state))}" class="k-g-link"><title>${name(center)}</title>
-<circle class="k-g-center" cx="${cx}" cy="${cy}" r="24"/><text class="k-g-label k-g-clabel" x="${cx}" y="${cy + 42}" text-anchor="middle">${cut(center)}</text></a>`;
+<circle class="k-g-halo" cx="${cx}" cy="${cy}" r="21"/><circle class="k-g-center" cx="${cx}" cy="${cy}" r="12"/><text class="k-g-label k-g-clabel" x="${cx}" y="${cy + 42}" text-anchor="middle">${cut(center)}</text></a>`;
+  // The drawing's frame: the orbit the neighbours sit on, an inner ring and two axes (decoration, hidden from readers).
+  const frame = `<g aria-hidden="true"><line class="k-g-axis" x1="${cx - r - 60}" y1="${cy}" x2="${cx + r + 60}" y2="${cy}"/>
+<line class="k-g-axis" x1="${cx}" y1="${cy - r - 40}" x2="${cx}" y2="${cy + r + 40}"/><circle class="k-g-ring" cx="${cx}" cy="${cy}" r="${Math.round(r / 2)}"/>
+<circle class="k-g-orbit" cx="${cx}" cy="${cy}" r="${r}"/></g>`;
   return `<figure class="k-graph"><svg viewBox="0 0 ${w} ${h}" width="100%" role="group" aria-label="Connections of ${name(center)}"
- xmlns="http://www.w3.org/2000/svg">${between}${edges}${nodes}${middle}</svg>
+ xmlns="http://www.w3.org/2000/svg">${frame}${between}${edges}${nodes}${middle}</svg>
 <figcaption class="meta">Lines are unordered pairs (no direction is implied); a line opens its dated entries, a name opens that
  person's connections.</figcaption></figure>`;
 }
@@ -877,28 +883,66 @@ ${diffHtml(out?.toString('utf8') ?? '')}`;
 
 /** This module's stylesheet, appended to the cockpit's (no inline style: CSP). */
 export const CSS = `
-.k-list { list-style: none; padding: 0; } .k-list li { padding: .3rem 0; border-bottom: 1px solid var(--line); }
-.k-rel h2 { font-size: 1.05rem; margin: 0 0 .2rem; } .k-rel-entries { list-style: none; padding: 0; margin: .4rem 0 0; }
-.k-rel-entry { padding: .4rem 0; border-top: 1px solid var(--line); } .k-date { font-variant-numeric: tabular-nums; color: var(--muted); margin-right: .3rem; }
-.k-rel-text { display: block; margin: .2rem 0; white-space: pre-wrap; } .k-ev { font-size: .85rem; margin-right: .4rem; }
-.k-views, .k-filters, .k-pager { margin: .4rem 0; }
-.k-graph { margin: .6rem 0 1rem; } .k-graph svg { max-width: 56rem; height: auto; display: block; }
-.k-g-edge { stroke: var(--accent); stroke-width: 2; } .k-g-edge2 { stroke: var(--line); stroke-width: 1.5; }
-.k-g-node { fill: var(--card); stroke: var(--accent); stroke-width: 2; } .k-g-center { fill: var(--accent); stroke: var(--accent); }
-.k-g-label { fill: var(--fg); font-size: 13px; } .k-g-clabel { font-weight: 600; }
-.k-g-elabel { fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
-.k-g-link:hover .k-g-node, .k-g-link:focus .k-g-node { fill: var(--accent); } .k-g-link:hover .k-g-edge, .k-g-link:focus .k-g-edge { stroke-width: 4; }
-.k-tl { display: block; } @media (min-width: 60rem) { .k-tl { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; } }
-.k-tl-day { font-size: .9rem; color: var(--muted); margin: .8rem 0 .3rem; border-bottom: 1px solid var(--line); }
-.k-tl-item { padding: .35rem 0; } .k-time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .85rem; }
-.k-body { margin: .15rem 0; white-space: pre-wrap; overflow-wrap: anywhere; } .k-line { margin: .1rem 0; }
-.k-tl-filter { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; margin: .4rem 0 .6rem; }
-.k-revs { width: 100%; border-collapse: collapse; font-size: .9rem; } .k-revs th, .k-revs td { text-align: left; padding: .3rem .4rem;
-  border-bottom: 1px solid var(--line); vertical-align: top; }
-.k-changes ul { margin: .2rem 0 .5rem; } .k-chg { margin: .3rem 0; }
-.k-diff { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .6rem; font-size: .8rem; line-height: 1.35; }
-.k-dadd { color: var(--ok); } .k-ddel { color: var(--err); } .k-dhunk { color: var(--accent); } .k-dfile { font-weight: 600; }
-.k-facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; } .k-facts dt { color: var(--muted); } .k-facts dd { margin: 0; }
+/* relationships */
+.k-rel { padding: 1.05rem 1.15rem .4rem; }
+.k-rel > h2 { margin: 0 0 .35rem; font: 600 1.05rem/1.3 var(--sans); letter-spacing: -.012em; text-transform: none; color: var(--fg); }
+.k-rel-entries { list-style: none; padding: 0; margin: .8rem 0 0; }
+.k-rel-entry { padding: .75rem 0; border-top: 1px solid var(--line); }
+.k-date { margin-right: .6rem; font: 500 .78rem/1.4 var(--mono); letter-spacing: .02em; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.k-rel-text { display: block; margin: .4rem 0 .3rem; white-space: pre-wrap; font-size: 1rem; line-height: 1.55; }
+.k-ev { margin-right: .4rem; font: 500 .75rem/1.6 var(--mono); }
+.k-views, .k-filters, .k-pager { margin: .5rem 0; font: 500 .78rem/1.6 var(--mono); letter-spacing: .04em; color: var(--fg-3); }
+.k-views a, .k-filters a, .k-pager a { color: var(--fg-2); text-decoration: none; padding: .15rem 0; }
+.k-views a:hover, .k-filters a:hover, .k-pager a:hover { color: var(--accent); }
+.k-views strong, .k-filters strong { color: var(--accent); font-weight: 500; box-shadow: 0 1px 0 var(--accent); padding: .15rem 0; }
+
+/* the graph: the profile at the centre, its neighbours on an orbit */
+.k-graph { position: relative; margin: 1rem 0 1.6rem; padding: .5rem; border: 1px solid var(--line); background: var(--bg-1); }
+.k-graph svg { display: block; max-width: 46rem; height: auto; margin: 0 auto; overflow: visible; }
+.k-graph figcaption { padding: .6rem .6rem .3rem; border-top: 1px solid var(--line); }
+.k-g-orbit { fill: none; stroke: var(--tick); stroke-width: 1; stroke-dasharray: .1 7; stroke-linecap: round; }
+.k-g-ring { fill: none; stroke: var(--line-2); stroke-width: 1; }
+.k-g-axis { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 2 5; }
+.k-g-edge { stroke: var(--fg-2); stroke-width: 1.25; } .k-g-edge2 { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 3 4; }
+.k-g-node { fill: var(--bg-1); stroke: var(--fg); stroke-width: 1.5; }
+.k-g-center { fill: var(--accent); stroke: var(--bg-1); stroke-width: 4; }
+.k-g-halo { fill: none; stroke: var(--accent); stroke-width: 1; }
+.k-g-label { fill: var(--fg); font: 500 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.k-g-clabel { font-weight: 700; }
+.k-g-elabel { fill: var(--fg-3); font: 500 9.5px var(--mono); letter-spacing: .05em; text-transform: uppercase; paint-order: stroke; stroke: var(--bg-1);
+  stroke-width: 6px; stroke-linejoin: round; }
+.k-g-link { text-decoration: none; }
+.k-g-link:hover .k-g-node, .k-g-link:focus .k-g-node { stroke: var(--accent); fill: var(--accent-soft); }
+.k-g-link:hover .k-g-edge, .k-g-link:focus .k-g-edge { stroke: var(--accent); stroke-width: 2; }
+.k-g-link:hover .k-g-label, .k-g-link:hover .k-g-elabel, .k-g-link:focus .k-g-elabel { fill: var(--accent); }
+
+/* the timeline: what happened beside what the system learned */
+.k-tl { display: block; margin-top: 1.2rem; } @media (min-width: 64rem) { .k-tl { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem; } }
+.k-tl-col > h2 { margin-top: .6rem; }
+.k-tl-day { display: flex; align-items: center; gap: .6rem; margin: 1.5rem 0 .2rem -1.25rem; font: 500 .78rem/1.3 var(--mono); letter-spacing: .04em; color: var(--fg); }
+.k-tl-day::before { content: ""; width: 7px; height: 7px; margin-left: -3.5px; border: 1px solid var(--fg-2); background: var(--bg); transform: rotate(45deg); }
+.k-tl-col { min-width: 0; }
+.k-tl-col > .k-tl-item, .k-tl-col > .k-tl-day { margin-left: 0; }
+.k-tl-item { position: relative; margin-left: .2rem; padding: .7rem 0 .75rem 1.25rem; border-left: 1px dotted var(--tick); }
+.k-tl-day { margin-left: .2rem; padding-left: 0; }
+.k-tl-item::before { content: ""; position: absolute; left: -3px; top: 1.15rem; width: 5px; height: 5px; border-radius: 50%; background: var(--tick); }
+.k-tl-item[data-kind="revision"]::before { background: var(--bg); border: 1px solid var(--fg-2); left: -3.5px; }
+.k-time { margin-right: .5rem; font: 500 .78rem/1.4 var(--mono); color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.k-body { margin: .3rem 0 .1rem; white-space: pre-wrap; overflow-wrap: anywhere; } .k-tl .k-line, .k-body .k-line { margin: .15rem 0; font-size: .9375rem; }
+.k-tl-filter { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; margin: 1rem 0 .8rem; padding: .7rem .9rem; border: 1px solid var(--line);
+  background: var(--bg-1); }
+.k-tl-filter label { display: inline-flex; align-items: center; gap: .45rem; font: 500 .72rem/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.k-tl-filter select, .k-tl-filter button { min-height: 2.1rem; }
+
+/* history */
+.k-revs { margin: .4rem 0 1.4rem; } .k-revs td:first-child { white-space: nowrap; } .k-revs td { font-size: .875rem; }
+.k-revs td a[data-k-item] { text-decoration: none; font-weight: 500; }
+.k-changes ul { margin: .35rem 0 .9rem; padding-left: 1.1rem; color: var(--fg-2); font-size: .875rem; } .k-chg { margin: .5rem 0; }
+.k-diff { overflow-x: auto; white-space: pre; padding: .8rem 0; line-height: 1.55; }
+.k-diff > span { display: inline-block; min-width: 100%; padding: 0 1.1rem; }
+.k-dadd { color: var(--ok); background: var(--ok-soft); box-shadow: inset 2px 0 0 var(--ok); }
+.k-ddel { color: var(--err); background: var(--err-soft); box-shadow: inset 2px 0 0 var(--err); }
+.k-dhunk { color: var(--fg-3); background: var(--bg-2); } .k-dfile { color: var(--fg); font-weight: 600; }
 `;
 
 /** This module's script, appended to the cockpit's single script (no inline script: CSP). None is needed. */

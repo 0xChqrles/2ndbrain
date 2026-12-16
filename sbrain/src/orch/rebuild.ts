@@ -13,8 +13,10 @@ import { JOURNAL, localDate } from './day.js';
 import { DeferJobError } from './jobs.js';
 import { commitPaths, gitOrThrow, readBlobs } from './knowledge.js';
 import { reviewArchive } from './neon-review.js';
+import { reviewCloseness } from './rebuild-closeness.js';
 import { compareRecall, rebuildConfig } from './rebuild-eval.js';
 import { extractPage, extractionPages, replayRecords, type Observation } from './rebuild-history.js';
+import { resolvePeople } from './rebuild-identities.js';
 import { selectMail } from './rebuild-mail.js';
 import { buildPairs } from './rebuild-pairs.js';
 import { buildPeople } from './rebuild-people.js';
@@ -125,10 +127,16 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
       || path === 'archive/retrospectives/initial.md' || (/^topics\/[^/]+\.md$/.test(path)
       && readFileSync(join(wt, path), 'utf8').includes(' · evidence '))) rmSync(join(wt, path));
   }
-  const profiles = await buildPeople(wt, previous, people, records, observations, corrections, call);
-  status({ phase: 'pairs', profiles, observations: observations.length, wt });
-  const pairs = await buildPairs(wt, people, records, observations, corrections, call);
-  status({ phase: 'retrospective', profiles, pairs, observations: observations.length, wt });
+  const drafts = await buildPeople(wt, previous, people, records, observations, corrections, call);
+  status({ phase: 'pairs', profiles: drafts, observations: observations.length, wt });
+  const connections = await buildPairs(wt, people, records, observations, corrections, call);
+  status({ phase: 'identities', profiles: drafts, pairs: connections, observations: observations.length, wt });
+  const result = await resolvePeople(wt, previous, people, records, corrections, call);
+  const { profiles, pairs, candidates, reviewed, redirects } = result;
+  const identities = { candidates, reviewed, merged: redirects.size };
+  status({ phase: 'closeness', profiles, pairs, identities, observations: observations.length, wt });
+  const closeness = await reviewCloseness(wt, records, corrections, call);
+  status({ phase: 'retrospective', profiles, pairs, identities, closeness, observations: observations.length, wt });
   const zone = deps.gate.timeZone ?? 'UTC';
   const date = localDate(deps.now(), zone);
   const review: Review = { kind: 'initial', period: 'initial', date,
@@ -140,16 +148,16 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
       topic: o.subject ? o.subject + ' / ' + o.topic : o.topic, text: o.text, evidence: o.evidence, source: o.source,
     }));
   writeFileSync(join(wt, '.sbrain/observations.jsonl'), lines.join('\n'));
-  await reviewArchive(wt, people, call, true);
+  await reviewArchive(wt, result.directory, call, true);
   await finishReview(sql, wt, review);
   await finishSynthesis(sql, wt, [], people);
   signal.throwIfAborted();
   const head = await commitPaths(wt, ['.'], 'Reconstruct memory from verified archive pages');
   if (!head) throw new Error('empty knowledge candidate');
-  const scores = await compareRecall(sql, wt, head, config, deps.now(), zone);
+  const scores = await compareRecall(sql, wt, head, config, deps.now(), zone, result);
   const unchanged = base === await git('rev-parse', 'HEAD') && !(await git('status', '--porcelain'));
   const ready = unchanged && scores.passed;
-  status({ phase: ready ? 'ready' : 'compare', profiles, pairs, observations: observations.length, wt, head, scores, unchanged });
+  status({ phase: ready ? 'ready' : 'compare', profiles, pairs, identities, closeness, observations: observations.length, wt, head, scores, unchanged });
   log?.info('candidate evaluated', { profiles, pairs, ready, head });
   return ready ? 0 : 1;
 }

@@ -61,6 +61,9 @@ export async function withIndex<T>(sql: Sql | TxSql, rows: ReturnType<typeof ind
       await tx`INSERT INTO pg_temp.knowledge_files ${tx(rows.slice(i, i + 500), 'path', 'section', 'heading', 'text',
         'entity_id', 'scope', 'commit', 'changed_at')}`;
     }
+    // A prepared lookup on a reused connection can still target the live
+    // table after a fresh temporary one shadows it. Re-resolve on this session.
+    await tx`DISCARD PLANS`;
     const out = await fn(tx);
     await tx`DROP TABLE pg_temp.knowledge_files`;
     return out;
@@ -78,7 +81,9 @@ export async function withIndexAt<T>(sql: Sql | TxSql, dir: string, rev: string,
   return withIndex(sql, indexRows(files, rev, time), (tx) => fn(tx, files));
 }
 
-export async function compareRecall(sql: Sql, wt: string, head: string, config: Config, now: Date, zone: string) {
+export async function compareRecall(sql: Sql, wt: string, head: string, config: Config, now: Date, zone: string,
+  identities?: { redirects: Map<string, string>; resolved: Set<string> }) {
+  const canonical = (path: string) => identities?.redirects.get(path) ?? path;
   const files = await filesAt(wt, head);
   const rows = indexRows(files, head, now.toISOString());
   const ids = [...files].flatMap(([path, body]) => path.startsWith('people/') ? profileIds(body) : []);
@@ -87,10 +92,16 @@ export async function compareRecall(sql: Sql, wt: string, head: string, config: 
   const prior = await readBlobs(wt, head + '^', paths);
   const bindings = paths.every((path) => {
     const old = profileIds(prior.get(path) ?? '');
-    const next = profileIds(files.get(path) ?? '');
-    return old.every((id) => next.includes(id)) && (!prior.get(path)?.startsWith('sbrain-mention:') || !next.length);
+    const next = profileIds(files.get(canonical(path)) ?? '');
+    return old.every((id) => next.includes(id)) && (!prior.get(path)?.startsWith('sbrain-mention:') || !next.length
+      || identities?.resolved.has(path));
   });
   const baseline = await scores(sql, config, now, zone);
-  const candidate = await withIndex(sql, rows, (tx) => scores(tx, config, now, zone));
+  // Only the candidate follows reviewed redirects. Keep the original questions and the live baseline intact.
+  const redirected: Config = { ...config,
+    questions: config.questions.map((q) => ({ ...q, path: canonical(q.path) })),
+    relationships: config.relationships.map((q) => ({ ...q, pair: [canonical(q.pair[0]), canonical(q.pair[1])] })),
+  };
+  const candidate = await withIndex(sql, rows, (tx) => scores(tx, redirected, now, zone));
   return { baseline, candidate, bindings, passed: bindings && candidate.every((s) => s.passed) };
 }

@@ -135,6 +135,16 @@ export function profileIds(body: string): string[] {
   return [...ids];
 }
 
+/** D-414. Former titles are recall cues only, never account bindings. */
+export function profileAliases(body: string) {
+  return [...body.matchAll(/^sbrain-alias: (.+)$/gm)].map((m) => m[1]!);
+}
+
+export function profileSpellings(title: string) {
+  const match = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
+  return match ? match.slice(1) : [title];
+}
+
 export function findPersonFile(dir: string, entityId: string): string | null {
   const people = join(dir, 'people');
   if (!existsSync(people)) return null;

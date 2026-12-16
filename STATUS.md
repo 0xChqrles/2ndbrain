@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-14 (the web cockpit's Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-14 (identity resolution, D-414, the web cockpit's Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -26,6 +26,12 @@ _Last updated: 2026-12-14 (the web cockpit's Knowledge section, issue #103, D-40
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
+### Cross-app people pass (2026-12-14, D-414, no migration)
+
+Offline rebuilds review the full roster before the retrospective. See `test/rebuild-identities.test.ts`
+for original citations, disjoint merges, Instagram, namesakes, pair redirects and closeness. Former titles
+participate in named recall. [UNVERIFIED] Quality of the model's decisions on a complete archive.
+
 ### Knowledge section in the web cockpit (2026-12-14, issue #103, D-406 to D-411, migration 0049)
 
 The web cockpit gains `/knowledge` (INTERFACE §11.1). It lets the owner search and browse memory, follow citations to
@@ -40,6 +46,29 @@ walks the release example end to end over HTTP with no workers (state kept in ev
 read-only). `sbrain cockpit web` serves
 the section with the workers stopped (D-411). [UNVERIFIED] Use on the real instance, on a phone, and the speed of a
 broad search over a large index.
+
+### The cockpit's redesign (2026-12-14, D-415, no migration)
+
+Every page of the web cockpit is redrawn on one design system (`src/cockpit/web/design.ts`, INTERFACE §11.1 "Look",
+"Shell", "Comforts"): a left rail on a laptop, a top bar and a bottom tab bar on a phone, the system's state on every
+page, dark and light. Routes, forms, auth and the CSP are unchanged; the web and knowledge suites pass unchanged.
+[UNVERIFIED] On the owner's phone as an installed app, and with real data.
+
+### One run per Knowledge search (2026-12-15, D-417, no migration)
+
+The search page ran the whole ranked query once per 500 hits, so a common word took 11 s and a one-letter word almost
+7 minutes on the VPS; it now reads every hit in one run (0.6 s and 3.1 s, same results)
+`[R:vps-timing-2026-12-15]`. The rebuild preview on the VPS (`sbrain-review-ui`, port 8443) runs D-415 to D-417 from a
+copy of the web files; the main cockpit (port 443) still runs the committed code and gets them with the next deploy.
+
+### A readable cockpit and the memory's own shapes (2026-12-15, D-416, no migration)
+
+Type is larger and brighter everywhere. The Knowledge section now opens on what the memory holds as current, a dot a
+day for the last 26 weeks, the people around the owner (an orbit and a list with each person's weekly pulse), the
+projects and the layers of the memory; a profile opens as a portrait, a journal page as a diary page, and sources are
+numbered like footnotes (`knowledge/life.ts`, INTERFACE §11.1 "The memory's own shapes"). Counts come from `events`
+through stored bindings, no model call. On the VPS (483,829 events) the overview takes 0.35 s and People 0.22 s in the
+server `[R:vps-timing-2026-12-15]`. [UNVERIFIED] The owner's phone.
 
 ### The cockpit over Tailscale (2026-12-14, issue #103, D-413, no migration)
 

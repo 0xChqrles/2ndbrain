@@ -275,15 +275,15 @@ describe.skipIf(!TEST_DB_URL)('knowledge explorer: the release example', () => {
     expect(linkedDoc).toContain('2 linked accounts');
 
     const mention = await get(deps, '/knowledge/person', { path: f.profiles.mentionOnly });
-    expect(mention).toContain('known only through mentions');
+    expect(mention).toContain('no linked account');
     expect(mention).toContain('cannot select a sender or recipient');
     expect(mention).not.toContain('Linked accounts');
     expect(hrefs(mention).some((u) => u.pathname === '/knowledge/record' && u.searchParams.get('id') === f.events.mention)).toBe(true);
     const mentionDoc = await get(deps, '/knowledge/doc', { path: f.profiles.mentionOnly });
-    expect(mentionDoc).toContain('known only through mentions');
+    expect(mentionDoc).toContain('no linked account');
     // Browsing people labels them the same way.
     const browse = await get(deps, '/knowledge/browse', { kind: 'person' });
-    expect(browse).toContain('known only through mentions');
+    expect(browse).toContain('no linked account');
     expect(browse).toContain('2 linked accounts');
     expect((browse.match(/>Sam Rivera</g) ?? []).length).toBe(2);
   });
@@ -334,9 +334,9 @@ describe.skipIf(!TEST_DB_URL)('knowledge explorer: the release example', () => {
     const section = await get(deps, '/knowledge/record', { id: `${f.projectPath}#2` });
     expect(section).toContain('File section');
     const home = await get(deps, '/knowledge');
-    expect(home).toContain('Start here');
+    expect(home).toContain('People around you');
     expect(home).toContain('Core files');
-    expect(home).toContain('Recently changed people and topics');
+    expect(home).toContain('What the memory learned lately');
     expect(home).toContain('owner edit');
     expect(home).toContain('People <span class="meta">5</span>');
     expect(home).toContain('Relationships');

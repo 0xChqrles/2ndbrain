@@ -288,7 +288,8 @@ describe.skipIf(!TEST_DB_URL)('knowledge section over HTTP: the release example,
     for (const u of records) expectCarries(u, paged, 'paged hit');
     const rec = await page(target(records[0] as URL));
     const nav = hrefs(rec.body.slice(rec.body.indexOf('<nav class="k-nav"'), rec.body.indexOf('</nav>', rec.body.indexOf('<nav class="k-nav"'))));
-    for (const u of nav) expectCarries(u, paged, 'nav after paging');
+    // People, Journal and Library name a kind of document themselves; the rest of the place still travels with them.
+    for (const u of nav) expectCarries(u, u.pathname === '/knowledge/browse' ? { q: paged.q, offset: paged.offset } : paged, 'nav after paging');
   }, 30_000);
 
   it('history, relations (list and graph), timeline, person, browse, candidate and feedback all render soundly', async () => {

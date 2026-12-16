@@ -216,6 +216,9 @@ Keep focused topic or project files only for material with independent use. Arch
 For relationships, each directory entry is one person across all its apps. Check existing files by id before creating.
 For relevant third-party reports, update the subject's profile with who said it, when and how certain it is.
 A reporter's identity belongs to the evidence and never establishes the subject's identity.
+Read sbrain-alias lines as former titles for recall. Preserve these, never treat a name as proof of identity.
+Separate warmth and frequency from closeness. Replies, logistics and group plans alone do not establish friendship.
+Keep supported interpretations as [unverified] with scope, date and concrete reasons.
 Consider close people mentioned in notes, AI chats or other conversations even if they have no sender account.
 For a significant relationship preserve the texture of shared life, routines, formative experiences, changes,
 and the latest known situation. Give each distinct memory its own dated, cited line. Separate feelings, drafts,

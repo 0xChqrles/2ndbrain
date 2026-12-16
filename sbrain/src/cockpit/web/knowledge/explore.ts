@@ -25,47 +25,168 @@ import { activeJournal, localDate } from '../../../orch/day.js';
 import { fileScope, git, readBlobs } from '../../../orch/knowledge.js';
 import { esc, links } from '../html.js';
 import type { KnowledgeDeps, KnowledgeHandler, KnowledgeRequest, KnowledgeResponse } from './context.js';
+import { ago, byCloseness, daysFigure, LIFE_CSS, loadLife, longDay, monogram, orbitFigure, personRow, pulse, WEEKS } from './life.js';
 import { KnowledgeHttpError } from './context.js';
 import { compactCount, DOC_KIND_LABEL, DOC_KINDS, docKind, docLabel, docPathOk, docProject, docTitle, foldName, isUuid,
-  journalHeading, lineCitations, lineQualifiers, linkedPaths, markers, parseDoc, titleSpellings, type DocKind,
+  journalDay, journalHeading, lineCitations, lineQualifiers, linkedPaths, markers, parseDoc, titleSpellings, type DocKind,
   type ParsedDoc } from './doc.js';
-import { a, badge, emptyState, hiddenState, href, knowledgeBody, stamp, stateOf, type State } from './layout.js';
+import { a, badge, emptyState, hiddenState, href, knowledgeBody, stamp, stateOf, type State, type SubNav } from './layout.js';
 
 /** This module's stylesheet, appended to the cockpit's (no inline style: CSP). */
-export const CSS = `
-.k-kinds { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; padding: 0; list-style: none; }
-.k-kinds a { display: inline-block; padding: .35rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
-  text-decoration: none; }
-.k-list { list-style: none; margin: 0 0 1rem; padding: 0; } .k-list > li { padding: .35rem 0; border-bottom: 1px solid var(--line); }
-.k-list > li:last-child { border-bottom: 0; }
-.k-hit .k-snip { margin: .2rem 0 0; overflow-wrap: anywhere; }
-.k-group > h2 .meta, .k-sub > h3 .meta { font-weight: normal; }
-.k-sub > h3 { font-size: .95rem; margin: .8rem 0 .3rem; color: var(--muted); }
-.k-facets { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: 0 0 1rem; font-size: .9rem; }
-.k-facets > div { display: flex; flex-wrap: wrap; gap: .3rem; align-items: baseline; }
-.k-facets a[aria-current] { font-weight: 600; color: var(--fg); }
-.k-dates { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; font-size: .9rem; margin: 0 0 1rem; }
-.k-dates input { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: .2rem .4rem; }
-.k-doc h1 { margin-bottom: .3rem; } .k-actions { display: flex; flex-wrap: wrap; gap: .3rem .9rem; font-size: .9rem; margin: .4rem 0 1rem; }
-.k-sec { margin: 0 0 1rem; padding: .2rem 0 .2rem .8rem; border-left: 3px solid var(--line); }
-.k-sec.k-target { border-left-color: var(--accent); }
-.k-sec > h2 { margin-top: .4rem; } .k-sec h2 .k-secno, .k-secno { color: var(--muted); font-weight: normal; font-size: .8rem; }
-.k-sec ul { margin: .3rem 0; padding-left: 1.2rem; } .k-sec p { margin: .3rem 0; }
-.k-line:target { background: var(--card); outline: 1px dashed var(--accent); }
-.k-cites { font-size: .85rem; color: var(--muted); }
-.k-cite { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
-.k-cite[aria-current] { font-weight: 700; }
-.k-cite-erased, .k-cite-unavailable { color: var(--err); }
-.k-opened { font-size: .8rem; margin-left: .4rem; }
-@media (min-width: 60rem) { .k-opened { display: none; } }
-.k-markers { font-size: .85rem; margin: .2rem 0 .6rem; }
-.k-quote { margin: .4rem 0; padding: .5rem .8rem; border-left: 3px solid var(--accent); background: var(--card); overflow-wrap: anywhere; }
-.k-gone { padding: .5rem .8rem; border: 1px dashed var(--err); border-radius: 8px; color: var(--err); }
-.k-kv { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; margin: .4rem 0; font-size: .9rem; }
-.k-kv dt { color: var(--muted); } .k-kv dd { margin: 0; overflow-wrap: anywhere; }
-.k-context li.k-self { font-weight: 600; }
-.k-raw { background: var(--card); padding: .6rem; border-radius: 8px; border: 1px solid var(--line); }
-.k-namesake { border-color: #b7791f; }
+export const CSS = `${LIFE_CSS}
+/* the memory's home: what is current, the people, the projects, the layers */
+.k-now { position: relative; margin: 0 0 2.6rem; padding: 1.3rem 1.5rem 1.2rem; border: 1px solid var(--line-2); background: var(--bg-1); }
+.k-now::before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: var(--accent); }
+.k-now .label span { margin-left: .5rem; text-transform: none; letter-spacing: 0; font-family: var(--sans); color: var(--fg-3); }
+.k-now ul { list-style: none; margin: 0 0 .9rem; padding: 0; }
+.k-now li { font: 400 1.35rem/1.4 var(--serif); letter-spacing: -.005em; color: var(--fg); text-wrap: pretty; }
+.k-now li + li { margin-top: .6rem; padding-top: .6rem; border-top: 1px dotted var(--line-2); }
+.k-now li a { text-decoration-color: var(--accent); text-underline-offset: .18em; }
+.k-around { display: grid; gap: 1rem 2rem; align-items: center; }
+@media (min-width: 72rem) { .k-around { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+.k-more { margin: .8rem 0 0; font-size: .9rem; }
+.k-projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .6rem; list-style: none; margin: 0; padding: 0; }
+.k-projects > li { position: relative; margin: 0; padding: 1rem 1.1rem; }
+.k-projects > li > a[data-k-item] { font: 600 1.1rem/1.3 var(--sans); text-decoration: none; letter-spacing: -.01em; }
+.k-projects .k-blurb { white-space: normal; margin: .3rem 0 .6rem; font-family: var(--serif); font-size: 1rem; line-height: 1.45; color: var(--fg-2); }
+.k-strata { display: grid; gap: 0; list-style: none; margin: 0 0 1rem; padding: 0; border: 1px solid var(--line); background: var(--bg-1); }
+.k-strata > li { position: relative; padding: 1rem 1.2rem 1.1rem; }
+.k-strata > li + li { border-top: 1px solid var(--line); }
+.k-strata .label { margin: 0 0 .2rem; color: var(--fg-2); }
+.k-strata .k-figure { font: 400 1.9rem/1.1 var(--serif); font-variant-numeric: tabular-nums; margin: 0 0 .3rem; }
+.k-strata .meta { max-width: 30rem; }
+@media (min-width: 48rem) { .k-strata { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .k-strata > li + li { border-top: 0; border-left: 1px solid var(--line); }
+  .k-strata > li + li::before { content: "→"; position: absolute; left: -.62rem; top: 1rem; width: 1.2rem; text-align: center; background: var(--bg-1);
+    color: var(--fg-3); font: 400 .9rem/1.2 var(--sans); } }
+.k-core { margin-bottom: 1rem; }
+
+/* a person's page opens as a portrait, a journal page as a dated diary page */
+.k-portrait { display: flex; align-items: center; gap: 1.1rem; margin: 0 0 .9rem; }
+.k-portrait h1 { margin: 0; }
+.k-portrait .k-mono { width: 4rem; height: 4rem; flex: none; font-size: 1.3rem; border-color: var(--tick); }
+.k-portrait .k-blurb { white-space: normal; font: 400 1.08rem/1.4 var(--serif); margin-top: .25rem; }
+.k-vitals { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.4rem; margin: 0 0 .9rem; padding: .7rem .9rem; border: 1px solid var(--line);
+  background: var(--bg-1); font-size: .9rem; color: var(--fg-2); }
+.k-vitals b { display: block; font: 500 .72rem/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+.k-vitals .k-pulse { margin-left: auto; }
+.k-day-nav { display: flex; justify-content: space-between; gap: 1rem; margin: 0 0 1rem; font-size: .9rem; }
+.k-day-nav a { text-decoration: none; color: var(--fg-2); } .k-day-nav a:hover { color: var(--accent); }
+.k-day h1 { font: 400 2.2rem/1.1 var(--serif); letter-spacing: -.015em; }
+.k-id { position: relative; z-index: 1; margin-left: .5rem; font-size: .82rem; font-weight: 400; color: var(--fg-3); }
+
+/* how a line is known is its bullet: seen (a record is cited), told (someone reported it), guess (inferred, unverified), bare */
+.k-doc .k-sec li.k-line { padding-left: 1.5rem; }
+.k-doc .k-sec li.k-line::before { left: .2rem; top: .78rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--fg); }
+.k-doc .k-sec li.k-told::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); }
+.k-doc .k-sec li.k-guess::before { background: transparent; border: 1.5px dotted var(--fg-2); }
+.k-doc .k-sec li.k-bare::before { width: .5rem; height: 1.5px; top: 1rem; border-radius: 0; background: var(--tick); }
+.k-doc .k-cites { text-transform: none; letter-spacing: 0; margin-left: .15rem; }
+.k-doc .k-cites .k-cite { min-width: 1.35rem; padding: 0 .3rem; text-align: center; border-radius: 999px; font: 600 .72rem/1.5 var(--sans); vertical-align: .22em; }
+.k-legend { display: flex; flex-wrap: wrap; gap: .3rem 1.3rem; margin: -.8rem 0 1.6rem; font-size: .82rem; color: var(--fg-3); }
+.k-legend .k-key-told::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); }
+.k-legend .k-key-guess::before { background: transparent; border: 1.5px dotted var(--fg-2); box-sizing: border-box; }
+.k-legend .k-key-src::before { content: "1"; width: auto; height: auto; min-width: 1.2rem; padding: 0 .25rem; border: 1px solid var(--line-2); border-radius: 999px; background: none;
+  font: 600 .68rem/1.5 var(--sans); text-align: center; color: var(--fg-2); }
+.k-who > a.k-id { font-size: .82rem; font-weight: 400; text-decoration: underline; text-decoration-color: var(--line-2); }
+.k-who > a.k-id::after { content: none; }
+
+/* the memory's voice: what was written down and what was said is set in a serif, the interface around it is not */
+.k-doc .k-line, .k-quote, .k-ri-snip { font-family: var(--serif); }
+.k-doc .k-line { font-size: 1.08rem; line-height: 1.6; }
+.k-doc .k-line .k-badge, .k-doc .k-line a.k-cite, .k-doc .k-line .meta { font-family: var(--mono); }
+/* the kinds of documents: a grid of numbered cells */
+.k-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.25rem, 1fr)); gap: .5rem; margin: 0 0 1.6rem; padding: 0; list-style: none;
+  counter-reset: kind; }
+.k-kinds > li { position: relative; counter-increment: kind; border: 1px solid var(--line); background: var(--bg-1); transition: background-color .14s, border-color .14s; }
+.k-kinds > li::before { content: ""; position: absolute; inset: -1px; border: 1px solid var(--tick); pointer-events: none; transition: border-color .14s;
+  --c: linear-gradient(#000 0 0); --s: 6px 6px no-repeat;
+  -webkit-mask: var(--c) top left / var(--s), var(--c) top right / var(--s), var(--c) bottom left / var(--s), var(--c) bottom right / var(--s);
+  mask: var(--c) top left / var(--s), var(--c) top right / var(--s), var(--c) bottom left / var(--s), var(--c) bottom right / var(--s); }
+.k-kinds > li:hover, .k-kinds > li:focus-within { background: var(--bg-2); } .k-kinds > li:hover::before, .k-kinds > li:focus-within::before { border-color: var(--accent); }
+.k-kinds a { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr; align-items: end; gap: 1.6rem .5rem; min-height: 6.2rem;
+  padding: .7rem .8rem .75rem; text-decoration: none; font: 500 .875rem/1.25 var(--sans); color: var(--fg); }
+.k-kinds a:hover { color: var(--fg); } .k-kinds a:focus-visible { outline: none; }
+.k-kinds a::before { content: counter(kind, decimal-leading-zero); grid-area: 1 / 1; align-self: start; font: 500 .7rem/1 var(--mono); letter-spacing: .08em;
+  color: var(--fg-3); }
+.k-kinds a .meta { grid-area: 1 / 2; align-self: start; font: 400 1.25rem/.8 var(--mono); letter-spacing: -.04em; color: var(--fg); font-variant-numeric: tabular-nums; }
+
+/* the overview's two columns */
+.k-cols { display: grid; gap: 0 2.5rem; } @media (min-width: 64rem) { .k-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.k-cols h3 { margin-top: 0; font: 500 .72rem/1.3 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--fg-3); }
+.k-cols > div > h3:not(:first-child) { margin-top: 1.4rem; }
+.k-log { list-style: none; margin: 0 0 1.2rem; padding: 0 0 0 1.25rem; border-left: 1px dotted var(--tick); }
+.k-log > li { position: relative; padding: 0 0 1.15rem; }
+.k-log > li::before { content: ""; position: absolute; left: calc(-1.25rem - 3.5px); top: .42rem; width: 6px; height: 6px; border-radius: 50%; background: var(--bg);
+  border: 1px solid var(--fg-2); }
+.k-log > li.k-owner::before { background: var(--accent); border-color: var(--accent); }
+.k-log .k-when { display: block; margin-bottom: .15rem; font: 500 .72rem/1.5 var(--mono); letter-spacing: .06em; color: var(--fg-3); }
+.k-log .k-what { display: block; font-weight: 500; }
+.k-log .meta { display: block; margin-top: .15rem; }
+
+/* search */
+.k-hit .k-snip { margin: .3rem 0 0; max-width: 62rem; color: var(--fg-2); font-size: .875rem; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.k-hit .k-snip.meta { color: var(--fg-3); }
+.k-group { margin: 0 0 1rem; }
+.k-group > h2 .meta { flex: 0 999 auto; min-width: 0; margin-left: .2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-sub > h3 { margin: 1.1rem 0 .35rem; font: 500 .72rem/1.3 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--fg-3); }
+.k-facets { display: grid; gap: .5rem; margin: 0 0 .9rem; }
+.k-facets > div { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.k-facets strong { min-width: 6.5rem; font: 500 .72rem/1.3 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--fg-3); }
+.k-facets a { display: inline-flex; align-items: center; gap: .4rem; min-height: 1.75rem; padding: 0 .55rem; border: 1px solid var(--line-2); border-radius: 2px;
+  background: var(--bg-1); text-decoration: none; font: 500 .8rem/1 var(--sans); color: var(--fg-2); }
+.k-facets a:hover { border-color: var(--tick); color: var(--fg); }
+.k-facets a .meta { font: 500 .7rem/1 var(--mono); color: var(--fg-3); }
+.k-facets a.k-part { border-style: dashed; font-size: .8rem; }
+.k-facets a[aria-current] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.k-dates { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0 0 1.6rem; }
+.k-dates > .meta { min-width: 6.5rem; font: 500 .72rem/1.3 var(--mono); letter-spacing: .09em; text-transform: uppercase; }
+@media (max-width: 40rem) { .k-dates > .meta { flex-basis: 100%; } .k-facets strong { flex-basis: 100%; } }
+.k-dates label { display: inline-flex; align-items: center; gap: .4rem; font: 500 .72rem/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+.k-dates button { min-height: 2.1rem; } .k-dates a { font-size: .86rem; color: var(--fg-2); }
+
+/* one entry */
+.k-doc { max-width: 52rem; }
+.k-doc > h1 { font-size: 2.15rem; margin-bottom: .6rem; }
+.k-doc > p.meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .2rem; margin-bottom: .5rem; }
+.k-doc > p.meta > code { margin-right: .6rem; }
+.k-markers { margin: 0 0 .6rem; font-size: .86rem; color: var(--fg-2); }
+.k-actions { display: flex; gap: .2rem; margin: 1rem 0 2rem; padding: .6rem 0; border-block: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.k-actions::-webkit-scrollbar { display: none; }
+.k-actions a { display: inline-flex; flex: none; align-items: center; min-height: 1.9rem; padding: 0 .6rem; white-space: nowrap; border: 1px solid transparent; border-radius: 2px; text-decoration: none;
+  font: 500 .78rem/1 var(--mono); letter-spacing: .02em; color: var(--fg-2); }
+.k-actions a:hover { border-color: var(--line-2); background: var(--bg-2); color: var(--fg); }
+.k-sec { position: relative; margin: 0 0 1.9rem; }
+.k-sec.k-target::before { content: ""; position: absolute; left: -1rem; top: 0; bottom: 0; width: 1px; background: var(--accent); }
+.k-sec > h2 { margin: 0 0 .7rem; font: 600 1.05rem/1.3 var(--sans); letter-spacing: -.012em; text-transform: none; color: var(--fg); }
+.k-sec > h2::after { order: 1; } .k-sec > h2 .k-secno { order: 2; } .k-sec > h2 .k-badge { margin: 0; }
+.k-secno { font: 500 .72rem/1.4 var(--mono); letter-spacing: .05em; color: var(--fg-3); white-space: nowrap; }
+.k-secno a { color: var(--fg-3); text-decoration: none; } .k-secno a:hover { color: var(--accent); }
+p.k-secno { display: flex; justify-content: flex-end; margin: 0 0 .3rem; }
+.k-sec h3 { margin: 1.1rem 0 .4rem; font-size: .9375rem; color: var(--fg); }
+.k-sec ul { margin: .4rem 0 .8rem; padding: 0; list-style: none; }
+.k-sec li.k-line { position: relative; padding: .28rem .4rem .28rem 1.15rem; }
+.k-sec li.k-line::before { content: ""; position: absolute; left: .15rem; top: .95rem; width: .4rem; height: 1px; background: var(--tick); }
+.k-sec p.k-line { margin: .5rem 0; padding: 0 .4rem; margin-inline: -.4rem; }
+.k-line { font-size: 1rem; line-height: 1.6; overflow-wrap: anywhere; scroll-margin-top: 6rem; }
+.k-line:target { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.k-sec pre { margin: .5rem 0 .9rem; padding: .8rem .95rem; border: 1px solid var(--line); background: var(--bg-1); }
+.k-cites { font: 500 .72rem/2 var(--mono); letter-spacing: .04em; color: var(--fg-3); text-transform: uppercase; white-space: normal; }
+.k-cite { display: inline-block; padding: 0 .32rem; border: 1px solid var(--line-2); border-radius: 2px; font: 500 .75rem/1.55 var(--mono); letter-spacing: 0;
+  text-transform: none; text-decoration: none; color: var(--fg-2); background: var(--bg-1); }
+.k-cite:hover { border-color: var(--accent); color: var(--accent); }
+.k-cite[aria-current] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.k-cite-erased, .k-cite-unavailable { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, transparent); text-decoration: line-through; }
+.k-opened { margin-left: .4rem; font-size: .8rem; color: var(--accent); }
+@media (min-width: 64rem) { .k-opened { display: none; } }
+.k-context li.k-self { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: .7rem; }
+.k-context .meta { display: block; font: 500 .72rem/1.6 var(--mono); letter-spacing: .05em; text-transform: uppercase; }
+.k-context a[data-k-item] { font-weight: 400; color: var(--fg-2); } .k-context a[data-k-item]:hover { color: var(--fg); }
+ol.k-list { counter-reset: none; }
+.k-namesake { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.k-doc > section.item { margin-top: 2.6rem; }
+.k-doc > section.item h3 { font: 500 .72rem/1.3 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--fg-3); }
 `;
 
 /** This module's script: none (keyboard navigation is the base script's). */
@@ -248,6 +369,48 @@ async function resolveRev(deps: KnowledgeDeps, rev: string): Promise<string | nu
 
 // ───────────────────────────── overview ─────────────────────────────
 
+/** What a document says first: its first line of prose (not a marker, a heading or a list mark), without citations. */
+function blurb(first: string): string | null {
+  for (const raw of first.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || /^sbrain-[\w-]+:/.test(line) || line.startsWith('<!--')) continue;
+    const text = lineCitations(line.replace(/^[-*]\s+/, '')).text.trim();
+    if (text) return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+  }
+  return null;
+}
+
+/** The profiles with every entity id that reaches each one (its bindings and whatever was merged into them). */
+async function lifeProfiles(deps: KnowledgeDeps, files: readonly FileRow[]): Promise<{ path: string; name: string; ids: string[] }[]> {
+  const merges = await mergeMap(deps);
+  return profilesOf(files).map((p) => {
+    const mine = new Set(p.entities.map((e) => canonical(merges, e)));
+    const ids = new Set(p.entities);
+    for (const from of merges.keys()) if (mine.has(canonical(merges, from))) ids.add(from);
+    for (const id of mine) ids.add(id);
+    return { path: p.path, name: docLabel(p.path, p.title), ids: [...ids].filter(isUuid) };
+  });
+}
+
+/** Journal pages by their day. */
+function journalPages(files: readonly FileRow[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const f of files) {
+    const day = journalDay(f.path);
+    if (day) out.set(day, f.path);
+  }
+  return out;
+}
+
+/** The lines of the memory index's "Now" section: what the agents hold as current, as written. */
+async function nowLines(deps: KnowledgeDeps): Promise<string[]> {
+  const rows = await deps.sql<{ text: string }[]>`SELECT text FROM knowledge_files WHERE path = 'MEMORY.md' ORDER BY section`;
+  const now = rows.find((r) => /^##\s+now\s*$/i.test(r.text.split('\n')[0] ?? ''));
+  if (!now) return [];
+  return now.text.split('\n').slice(1).map((l) => l.trim()).filter((l) => /^[-*]\s+/.test(l))
+    .map((l) => lineCitations(l.replace(/^[-*]\s+/, '')).text.trim()).filter(Boolean).slice(0, 6);
+}
+
 async function overview(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<KnowledgeResponse> {
   const state = stateOf(req.url);
   const sql = deps.sql;
@@ -262,63 +425,83 @@ async function overview(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Kno
     SELECT status, count(*)::int AS n FROM claims WHERE upper_inf(recorded) GROUP BY status ORDER BY status`;
   const counts = c ?? { events: 0, erased: 0, messages: 0, threads: 0, claims: 0, sources: 0 };
   const kinds = kindCounts(files);
-  const parts: string[] = ['<h1>Knowledge</h1>'];
-  parts.push(`<p class="meta">What the system remembers, where it came from, and how it changed. The index reflects ${
-    head ? `commit <code>${esc(short(head))}</code> of the knowledge repository` : 'no commit yet'}${
-    deps.knowledgeDir ? '' : ' (no repository attached: history and revisions are unavailable)'}.</p>`);
+  const known = new Set(files.map((f) => f.path));
+  const titles = new Map(files.map((f) => [f.path, docTitle(f.first)]));
+  const parts: string[] = [`<div class="ph"><p class="eyebrow">Memory${head ? ` · as of <b>${esc(short(head))}</b>` : ''}</p>
+<h1>Knowledge <span>a life, as the agents remember it</span></h1></div>`];
 
   if (files.length === 0 && counts.events + counts.messages + counts.claims === 0) {
     parts.push(howMemoryArrives('Nothing indexed yet'));
     return page('Knowledge', knowledgeBody('home', state, parts.join('\n')));
   }
 
-  // Where to start: the core files, the projects, then what changed lately.
-  const start: string[] = [];
-  const core = files.filter((f) => docKind(f.path) === 'core');
-  if (core.length > 0) {
-    start.push(`<h3>Core files</h3><ul class="k-list">${core.map((f) => `<li>${docLink(f.path, docTitle(f.first), state)}</li>`).join('')}</ul>`);
-  }
-  const projects = projectsOf(files);
-  if (projects.length > 0) {
-    start.push(`<h3>Projects</h3><ul class="k-list">${projects.map((p) => `<li>${p.index
-      ? docLink(p.index.path, docTitle(p.index.first) ?? p.slug, state) : `<strong>${esc(p.slug)}</strong>`}
- <span class="meta">${p.count} document${p.count === 1 ? '' : 's'} · ${a(href('/knowledge/browse', { kind: null, scope: `project:${p.slug}` }, state), 'browse')}</span></li>`).join('')}</ul>`);
-  }
-  const recent = deps.knowledgeDir && head ? await recentCommits(deps.knowledgeDir, head, 15) : [];
-  const known = new Set(files.map((f) => f.path));
-  const titles = new Map(files.map((f) => [f.path, docTitle(f.first)]));
-  const seenPeople = new Set<string>();
-  const changedPeople: string[] = [];
-  for (const cm of recent) {
-    for (const p of cm.paths) {
-      const k = docKind(p);
-      if (known.has(p) && (k === 'person' || k === 'topic') && !seenPeople.has(p)) {
-        seenPeople.add(p);
-        changedPeople.push(`<li>${docLink(p, titles.get(p) ?? null, state)} <span class="meta">${esc(DOC_KIND_LABEL[k])} · ${
-          esc(stamp(cm.at, req.timeZone))}</span></li>`);
+  // Now: what the index holds as current, in the memory's own words.
+  const now = known.has('MEMORY.md') ? await nowLines(deps) : [];
+  if (now.length > 0) {
+    parts.push(`<section class="k-now" aria-label="Now"><p class="label">Now <span>what the memory holds as current</span></p><ul>${now.map((line) => {
+      let html = esc(line);
+      for (const path of linkedPaths(line, 'MEMORY.md', known)) {
+        html = html.replace(esc(path), a(href('/knowledge/doc', { path, cite: null }, state), esc(docLabel(path, titles.get(path) ?? null))));
       }
-    }
+      return `<li>${html}</li>`;
+    }).join('')}</ul><p class="meta">${docLink('MEMORY.md', 'Open the memory index', state)}</p></section>`);
   }
-  if (changedPeople.length > 0) start.push(`<h3>Recently changed people and topics</h3><ul class="k-list">${changedPeople.join('')}</ul>`);
-  parts.push(`<section class="item"><h2>Start here</h2>${start.join('') || '<p class="meta">No core file or project yet.</p>'}</section>`);
-
-  if (kinds.length > 0) {
-    parts.push(`<h2>Documents</h2><ul class="k-kinds">${kinds.map(([k, n]) =>
-      `<li>${a(href('/knowledge/browse', { kind: k, scope: null }, state), `${esc(DOC_KIND_LABEL[k])} <span class="meta">${n}</span>`, 'data-k-item')}</li>`).join('')}</ul>`);
-  }
-  parts.push(`<h2>Records and claims</h2><dl class="k-kv">
-<dt>Original records</dt><dd>${counts.events} event${counts.events === 1 ? '' : 's'} from ${counts.sources} source${counts.sources === 1 ? '' : 's'}${
-    counts.erased ? ` · ${counts.erased} erased` : ''}</dd>
-<dt>Conversations</dt><dd>${counts.messages} message${counts.messages === 1 ? '' : 's'} in ${counts.threads} thread${counts.threads === 1 ? '' : 's'}</dd>
-<dt>Current claims</dt><dd>${counts.claims}${statuses.length ? ` (${statuses.map((s) =>
-    a(href('/knowledge/search', { status: s.status, kind: 'claim' }, state), `${esc(s.status)} ${s.n}`)).join(', ')})` : ''}</dd></dl>`);
   if (counts.events + counts.messages + counts.claims === 0) parts.push(howMemoryArrives('No records imported yet'));
 
+  // The days and the people: counted from the records through the profiles' bindings.
+  const life = await loadLife(deps, req.timeZone, await lifeProfiles(deps, files));
+  const pages = journalPages(files);
+  if (life.days.size > 0 || [...pages.keys()].some((d) => d >= life.start)) {
+    parts.push(`<h2>The last ${WEEKS} weeks <span class="meta">${a(href('/knowledge/timeline', { path: null, from: null, to: null, offset: null }, state), 'the whole timeline')}${
+      pages.size ? ` · ${a(href('/knowledge/browse', { kind: 'journal', scope: null }, state), 'the journal')}` : ''}</span></h2>${daysFigure(life, pages, state)}`);
+  }
+  if (life.people.length > 0) {
+    const first = new Map(files.map((f) => [f.path, f.first]));
+    const ordered = byCloseness(life.people);
+    const shown = ordered.slice(0, 6);
+    parts.push(`<h2>People around you <span class="meta">${life.people.length}</span></h2><div class="k-around">${orbitFigure(life.people, life.today, req.timeZone, state)}
+<div><ul class="k-people">${shown.map((p) => personRow(p, blurb(first.get(p.path) ?? ''), '', life.today, req.timeZone, state)).join('')}</ul>
+<p class="k-more">${a(href('/knowledge/browse', { kind: 'person', scope: null }, state), `All ${life.people.length} people →`)}</p></div></div>`);
+  }
+
+  const projects = projectsOf(files);
+  if (projects.length > 0) {
+    parts.push(`<h2>Projects <span class="meta">${projects.length}</span></h2><ul class="k-projects">${projects.map((p) => `<li class="item">${p.index
+      ? docLink(p.index.path, docTitle(p.index.first) ?? p.slug, state) : `<strong>${esc(p.slug)}</strong>`}
+${p.index && blurb(p.index.first.replace(/^#[^\n]*\n/, '')) ? `<p class="k-blurb">${esc(blurb(p.index.first.replace(/^#[^\n]*\n/, '')) ?? '')}</p>` : ''}
+<p class="meta">${p.count} document${p.count === 1 ? '' : 's'} · ${a(href('/knowledge/browse', { kind: null, scope: `project:${p.slug}` }, state), 'browse')}</p></li>`).join('')}</ul>`);
+  }
+
+  // How the memory is built: what was witnessed, what is believed from it, what was written down.
+  parts.push(`<h2>How this memory is built</h2><ol class="k-strata">
+<li><p class="label">Witnessed</p><p class="k-figure">${counts.events + counts.messages}</p>
+<p class="meta">${counts.events} original record${counts.events === 1 ? '' : 's'} from ${counts.sources} source${counts.sources === 1 ? '' : 's'}${
+    counts.erased ? ` (${counts.erased} erased)` : ''}, ${counts.messages} message${counts.messages === 1 ? '' : 's'} in ${counts.threads} conversation${
+    counts.threads === 1 ? '' : 's'} with the agents. Kept as they were said.</p></li>
+<li><p class="label">Believed</p><p class="k-figure">${counts.claims}</p>
+<p class="meta">Current claim${counts.claims === 1 ? '' : 's'}, each with its evidence and how sure it is${statuses.length ? `: ${statuses.map((s) =>
+    a(href('/knowledge/search', { status: s.status, kind: 'claim' }, state), `${esc(s.status)} ${s.n}`)).join(', ')}` : ''}.</p></li>
+<li><p class="label">Written down</p><p class="k-figure">${files.length}</p>
+<p class="meta">Document${files.length === 1 ? '' : 's'} the agents keep and rewrite, in ${kinds.length} kind${kinds.length === 1 ? '' : 's'}. ${
+    a(href('/knowledge/browse', { kind: null, scope: null }, state), 'Browse them')}.</p></li></ol>`);
+
+  if (kinds.length > 0) {
+    parts.push(`<h2>The library <span class="meta">${files.length}</span></h2><ul class="k-kinds">${kinds.map(([k, n]) =>
+      `<li>${a(href('/knowledge/browse', { kind: k, scope: null }, state), `${esc(DOC_KIND_LABEL[k])} <span class="meta">${n}</span>`, 'data-k-item')}</li>`).join('')}</ul>`);
+  }
+  const core = files.filter((f) => docKind(f.path) === 'core');
+  if (core.length > 0) {
+    parts.push(`<h3>Core files</h3><ul class="k-list k-core">${core.map((f) => `<li>${docLink(f.path, docTitle(f.first), state)}
+ <span class="meta"><code>${esc(f.path)}</code></span></li>`).join('')}</ul>`);
+  }
+
+  const recent = deps.knowledgeDir && head ? await recentCommits(deps.knowledgeDir, head, 12) : [];
   if (recent.length > 0) {
-    parts.push(`<h2>Recent changes</h2><ul class="k-list">${recent.map((cm) => `<li><span class="meta">${esc(stamp(cm.at, req.timeZone))}</span>
- ${cm.email === SYSTEM_EMAIL ? badge('sbrain', 'muted') : badge('owner edit', 'info')} ${esc(cm.subject)}
+    parts.push(`<h2>What the memory learned lately <span class="meta">${recent.length}</span></h2><ol class="k-log">${recent.map((cm) => `<li${
+      cm.email === SYSTEM_EMAIL ? '' : ' class="k-owner"'}><span class="k-when">${esc(stamp(cm.at, req.timeZone))} · <code>${esc(short(cm.hash))}</code></span>
+ <span class="k-what">${cm.email === SYSTEM_EMAIL ? badge('sbrain', 'muted') : badge('owner edit', 'info')} ${esc(cm.subject)}</span>
  <span class="meta">${cm.paths.filter((p) => known.has(p)).slice(0, 6).map((p) => docLink(p, titles.get(p) ?? null, state)).join(', ')}${
-   cm.paths.length > 6 ? ` +${cm.paths.length - 6}` : ''}</span></li>`).join('')}</ul>`);
+   cm.paths.length > 6 ? ` +${cm.paths.length - 6}` : ''}</span></li>`).join('')}</ol>`);
   } else if (files.length > 0) {
     const latest = [...files].sort((x, y) => y.changed_at.getTime() - x.changed_at.getTime() || byPath(x.path, y.path)).slice(0, 10);
     parts.push(`<h2>Recently indexed</h2><ul class="k-list">${latest.map((f) => `<li>${docLink(f.path, docTitle(f.first), state)}
@@ -362,8 +545,8 @@ function docLink(path: string, title: string | null, state: State, extra: Record
 
 // ───────────────────────────── search ─────────────────────────────
 
-/** Hits fetched from memory_search per call while paging through it to the end (filters apply afterwards). */
-const SEARCH_BATCH = 500;
+/** memory_search's limit for the page: every hit, in one run (filters apply afterwards). */
+const EVERY_HIT = 2 ** 31 - 1;
 /** Hits shown per group on the grouped page, and per page once a group is selected (paging is presentation only). */
 const PER_GROUP = 8;
 const PAGE = 25;
@@ -436,14 +619,12 @@ function passes(h: ScopedHit, f: Filters, skip: keyof Filters | null = null): bo
   return true;
 }
 
-/** Every hit of memory_search for `q`, in its own ranking, paging through it to the end. */
-async function allHits(deps: KnowledgeDeps, q: string): Promise<MemoryHit[]> {
-  const out: MemoryHit[] = [];
-  for (let offset = 0; ; offset += SEARCH_BATCH) {
-    const batch = await memorySearch(deps.sql, null, q, SEARCH_BATCH, offset);
-    out.push(...batch);
-    if (batch.length < SEARCH_BATCH) return out;
-  }
+/**
+ * Every hit of memory_search for `q`, in its own ranking, from one run of it. Paging through it 500 at a time ran the
+ * whole ranked query once per page: 29 runs and 11 s for a word in 14,000 records, minutes for a common one (D-417).
+ */
+function allHits(deps: KnowledgeDeps, q: string): Promise<MemoryHit[]> {
+  return memorySearch(deps.sql, null, q, EVERY_HIT);
 }
 
 const SOURCE_LABEL: Readonly<Record<string, string>> = { knowledge: 'knowledge files', thread: 'conversations', memory: 'claims' };
@@ -543,7 +724,7 @@ function statusBadge(status: string): string {
 function facets(hits: readonly ScopedHit[], f: Filters, state: State): string {
   const dims: { key: 'kind' | 'scope' | 'source' | 'status'; label: string; value: (h: ScopedHit) => string[]; name: (v: string) => string }[] = [
     { key: 'kind', label: 'Kind', value: (h) => [groupOf(h), ...(hitKind(h) ? [hitKind(h) as string] : [])],
-      name: (v) => (GROUP_LABEL as Record<string, string>)[v] ?? `· ${DOC_KIND_LABEL[v as DocKind] ?? v}` },
+      name: (v) => (GROUP_LABEL as Record<string, string>)[v] ?? DOC_KIND_LABEL[v as DocKind] ?? v },
     { key: 'scope', label: 'Scope', value: (h) => [h.scope], name: (v) => v },
     { key: 'source', label: 'Source', value: (h) => [h.source], name: (v) => SOURCE_LABEL[v] ?? v },
     { key: 'status', label: 'Claim status', value: (h) => (h.type === 'claim' && h.status ? [h.status] : []), name: (v) => v },
@@ -559,7 +740,8 @@ function facets(hits: readonly ScopedHit[], f: Filters, state: State): string {
     if (values.length < 2 && !cur) return '';
     return `<div><strong>${esc(d.label)}</strong> ${values.map((v) => (cur === v
       ? `${a(href('/knowledge/search', { [d.key]: null, offset: null }, state), `${esc(d.name(v))} ×`, 'aria-current="true" title="Remove this filter"')}`
-      : a(href('/knowledge/search', { [d.key]: v, offset: null }, state), `${esc(d.name(v))} <span class="meta">${n.get(v) ?? 0}</span>`))).join(' ')}</div>`;
+      : a(href('/knowledge/search', { [d.key]: v, offset: null }, state), `${esc(d.name(v))} <span class="meta">${n.get(v) ?? 0}</span>`,
+        d.key === 'kind' && !(v in GROUP_LABEL) ? 'class="k-part"' : ''))).join(' ')}</div>`;
   }).filter(Boolean);
   return out.length ? `<nav class="k-facets" aria-label="Filters">${out.join('')}</nav>` : '';
 }
@@ -602,25 +784,39 @@ async function browse(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Knowl
   }
   const head = await indexHead(deps);
   const changes = await lastChanges(deps, head);
+  const sub: SubNav = kind === 'person' ? 'people' : kind === 'journal' ? 'journal' : 'browse';
   let list = inScope.filter((f) => docKind(f.path) === kind);
   if (kind === 'journal' || kind === 'note' || kind === 'archive') list = [...list].reverse();
   parts.push(`<h1>${esc(DOC_KIND_LABEL[kind])} <span class="meta">${list.length}${scope ? ` · ${esc(scope)}` : ''}</span></h1>${scopeNav}`);
-  parts.push(`<p class="meta">${a(href('/knowledge/browse', { kind: null }, state), '← All kinds')}</p>`);
+  parts.push(`<p class="meta">${a(href('/knowledge/browse', { kind: null }, state), '← The library')}</p>`);
   if (list.length === 0) parts.push(emptyState('No document of this kind', 'Nothing of this kind is indexed in this scope.'));
-  else {
+  else if (kind === 'person') {
+    const life = await loadLife(deps, req.timeZone, (await lifeProfiles(deps, files)).filter((p) => list.some((f) => f.path === p.path)));
+    const row = new Map(list.map((f) => [f.path, f]));
+    parts.push(`<p class="meta">Ordered by how much was heard from each lately. The bars are records per week over ${WEEKS} weeks; the last four are lit.</p>
+<ul class="k-people">${byCloseness(life.people).map((p) => {
+      const f = row.get(p.path);
+      const m = markers(f?.first ?? '');
+      const tags = [m.mention ? badge('no linked account', 'warn') : '', m.entities.length > 1 ? badge(`${m.entities.length} linked accounts`, 'info') : '',
+        m.entities.length === 0 && !m.mention ? badge('no stored binding', 'muted') : '', changes.get(p.path)?.owner ? badge('owner edit', 'info') : '',
+        a(href('/knowledge/person', { path: p.path }, state), 'identity', 'class="k-id"')].join('');
+      return personRow(p, blurb(f?.first ?? ''), tags, life.today, req.timeZone, state);
+    }).join('')}</ul>`);
+  } else {
+    if (kind === 'journal') {
+      const life = await loadLife(deps, req.timeZone, []);
+      parts.push(daysFigure(life, journalPages(files), state));
+    }
     parts.push(`<ul class="k-list">${list.map((f) => {
       const ch = changes.get(f.path);
-      const m = markers(f.first);
-      const tags = [kind === 'person' && m.mention ? badge('known only through mentions', 'warn') : '',
-        kind === 'person' && m.entities.length > 1 ? badge(`${m.entities.length} linked accounts`, 'info') : '',
-        kind === 'person' && m.entities.length === 0 && !m.mention ? badge('no stored binding', 'muted') : '',
-        ch?.owner ? badge('owner edit', 'info') : ''].join('');
+      const tags = ch?.owner ? badge('owner edit', 'info') : '';
       const when = ch ? `changed ${esc(stamp(ch.at, req.timeZone))}` : `indexed ${esc(stamp(f.changed_at, req.timeZone))}`;
-      return `<li>${docLink(f.path, docTitle(f.first), state)} ${tags}<span class="meta"><code>${esc(f.path)}</code> · ${f.sections} section${
-        f.sections === 1 ? '' : 's'} · ${when}${kind === 'person' ? ` · ${a(href('/knowledge/person', { path: f.path }, state), 'identity')}` : ''}</span></li>`;
+      const day = journalDay(f.path);
+      return `<li>${day ? a(href('/knowledge/doc', { path: f.path, cite: null }, state), esc(longDay(day)), 'data-k-item') : docLink(f.path, docTitle(f.first), state)} ${tags}<span class="meta"><code>${esc(f.path)}</code> · ${f.sections} section${
+        f.sections === 1 ? '' : 's'} · ${when}</span></li>`;
     }).join('')}</ul>`);
   }
-  return page(DOC_KIND_LABEL[kind], knowledgeBody('browse', state, parts.join('\n')));
+  return page(DOC_KIND_LABEL[kind], knowledgeBody(sub, state, parts.join('\n')));
 }
 
 // ───────────────────────────── one entry ─────────────────────────────
@@ -678,7 +874,33 @@ async function docPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Know
   const title = docLabel(path, doc.title);
   const revLabel = loaded.candidate ? `${badge('rebuild candidate (not published)', 'warn')}${badge(`revision ${short(loaded.commit ?? '')}`, 'warn')}`
     : loaded.live ? badge(`live (HEAD ${short(loaded.commit ?? '')})`, 'ok') : badge(`revision ${short(loaded.commit ?? '')}`, 'warn');
-  const head: string[] = [`<article class="k-doc"><h1>${esc(title)}</h1>`];
+  const head: string[] = [];
+  const day = journalDay(path);
+  if (doc.kind === 'person') {
+    const mine = (await lifeProfiles(deps, files)).filter((p) => p.path === path);
+    const life = await loadLife(deps, req.timeZone, mine.length ? mine : [{ path, name: title, ids: doc.markers.entities.filter(isUuid) }]);
+    const me = life.people[0];
+    const says = blurb(doc.sections[0]?.text ?? '');
+    head.push(`<article class="k-doc"><header class="k-portrait"><span class="k-mono" aria-hidden="true">${esc(monogram(title))}</span>
+<div><h1>${esc(title)}</h1>${says ? `<p class="k-blurb">${esc(says)}</p>` : ''}</div></header>`);
+    if (me && me.total > 0) {
+      head.push(`<p class="k-vitals"><span><b>First heard</b>${esc(stamp(me.first, req.timeZone).slice(0, 10))}</span><span><b>Last heard</b>${
+        esc(ago(me.last, life.today, req.timeZone))}</span><span><b>Records</b>${me.total}</span>${pulse(me.weeks)}</p>`);
+    } else {
+      head.push('<p class="k-vitals"><span><b>Records</b>none from a linked account: this profile is built from what others said</span></p>');
+    }
+  } else if (day) {
+    const pages = [...journalPages(files).entries()].sort(([x], [y]) => byPath(x, y));
+    const at = pages.findIndex(([d]) => d === day);
+    const prev = at > 0 ? pages[at - 1] : undefined;
+    const next = at >= 0 ? pages[at + 1] : undefined;
+    head.push(`<article class="k-doc k-day"><nav class="k-day-nav" aria-label="Journal days"><span>${prev
+      ? a(href('/knowledge/doc', { path: prev[1], cite: null }, state), `← ${esc(longDay(prev[0]))}`) : ''}</span><span>${next
+      ? a(href('/knowledge/doc', { path: next[1], cite: null }, state), `${esc(longDay(next[0]))} →`) : ''}</span></nav>
+<p class="eyebrow">Journal</p><h1>${esc(longDay(day))}</h1>`);
+  } else {
+    head.push(`<article class="k-doc"><h1>${esc(title)}</h1>`);
+  }
   head.push(`<p class="meta"><code>${esc(path)}</code> ${badge(DOC_KIND_LABEL[doc.kind], 'info')}${doc.project ? badge(`project:${doc.project}`, 'muted') : ''}${revLabel}${
     !loaded.live ? ` ${a(href('/knowledge/doc', { path, rev: null, cite: null }, state), 'view live')}` : ''}${
     loaded.commit === null ? ' <span class="meta">(as indexed; no repository attached)</span>' : ''}</p>`);
@@ -700,10 +922,14 @@ async function docPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Know
     doc.kind === 'person' ? a(href('/knowledge/person', { path }, state), 'Identity') : '',
     doc.kind === 'person' || doc.kind === 'relationship' ? a(href('/knowledge/relations', { path: doc.kind === 'relationship' ? doc.markers.persons[0] ?? path : path }, state), 'Relations') : '',
     a(href('/knowledge/timeline', { path }, state), 'Timeline'),
-    a(href('/knowledge/recall', { q: doc.title ?? title }, state), 'What would the agent retrieve about this?'),
+    a(href('/knowledge/recall', { q: doc.title ?? title }, state), 'Agent recall', 'title="What would the agent retrieve about this?"'),
     a(flagTarget(null), 'Flag'),
   ].filter(Boolean);
   head.push(`<nav class="k-actions" aria-label="Entry">${actions.join('')}</nav>`);
+  if (!raw && !NO_UNCITED.has(doc.kind)) {
+    head.push(`<p class="k-legend"><span class="k-key">seen in a record</span><span class="k-key k-key-told">told by someone else</span>
+<span class="k-key k-key-guess">inferred or unverified</span><span class="k-key k-key-src">opens the source</span></p>`);
+  }
 
   const body: string[] = [];
   let citeLine: string | null = null;
@@ -711,8 +937,9 @@ async function docPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Know
     body.push(`<p class="meta">The stored text, exactly as ${loaded.commit ? `committed at <code>${esc(short(loaded.commit))}</code>` : 'indexed'}.</p>
 <pre class="k-raw">${esc(loaded.raw)}</pre>`);
   } else {
+    const numbers = new Map<string, number>();
     for (const s of doc.sections) {
-      const r = renderSection(doc, s, { state, states, cite, target, active, commit: loaded.commit });
+      const r = renderSection(doc, s, { state, states, cite, target, active, commit: loaded.commit, numbers });
       body.push(r.html);
       citeLine ??= r.citeLine;
     }
@@ -727,7 +954,7 @@ async function docPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<Know
       a(href('/knowledge/record', { id: cite }, state), 'Open the full record', 'data-k-item')}</p>${
       await renderRecordAside(deps, cite, req.timeZone, state)}</div>`;
   }
-  return page(title, knowledgeBody('browse', state, main, aside));
+  return page(title, knowledgeBody(doc.kind === 'person' ? 'people' : doc.kind === 'journal' ? 'journal' : 'browse', state, main, aside));
 }
 
 function markerSummary(doc: ParsedDoc, state: State): string {
@@ -738,7 +965,7 @@ function markerSummary(doc: ParsedDoc, state: State): string {
       a(href('/knowledge/person', { path: doc.path }, state), 'see the stored bindings')}`);
   }
   if (m.mention) {
-    out.push(`${badge('known only through mentions', 'warn')} cannot select a sender or recipient · anchor ${
+    out.push(`${badge('no linked account', 'warn')} cannot select a sender or recipient · anchor ${
       a(href('/knowledge/doc', { path: doc.path, cite: m.mention }, state), `<code>${esc(shortId(m.mention))}</code>`, 'class="k-cite"')}`);
   }
   if (doc.kind === 'person' && m.entities.length === 0 && !m.mention) out.push(badge('no stored binding: not linked to any account', 'muted'));
@@ -756,6 +983,8 @@ interface SectionCtx {
   target: number | null;
   active: ReadonlySet<string>;
   commit: string | null;
+  /** The page's sources numbered in order of first appearance, like footnotes; the id stays in the link and its title. */
+  numbers: Map<string, number>;
 }
 
 const NO_UNCITED: ReadonlySet<DocKind> = new Set(['core', 'inbox', 'other']);
@@ -784,7 +1013,7 @@ function renderSection(doc: ParsedDoc, s: { section: number; heading: string | n
     const item = /^(\s*)[-*•]\s+(.*)$/.exec(line);
     const r = renderLine(doc, item ? item[2] ?? '' : line, anchor, ctx, Boolean(item));
     if (r.cited && citeLine === null) citeLine = anchor;
-    if (item) list.push(`<li id="${anchor}" class="k-line">${r.html}</li>`);
+    if (item) list.push(`<li id="${anchor}" class="k-line k-${r.mark}">${r.html}</li>`);
     else { flushList(); out.push(`<p id="${anchor}" class="k-line">${r.html}</p>`); }
   }
   if (fence !== null) out.push(`<pre><code>${esc(fence.join('\n'))}</code></pre>`);
@@ -796,7 +1025,8 @@ function renderSection(doc: ParsedDoc, s: { section: number; heading: string | n
     : badge(jh.through === 'open' ? 'open, closed by a later entry or not yet in fresh context' : `expired ${jh.through}`, 'muted');
   const tools = `<span class="k-secno">#${s.section} · ${a(`${href('/knowledge/correct', { path: doc.path, section: s.section, rev: ctx.commit })}`, 'correct')} · ${
     a(href('/knowledge/feedback/new', { target: id, rev: ctx.commit }), 'flag')}</span>`;
-  const heading = s.section === 0 ? `<p class="k-secno">${tools}</p>` : `<h2>${esc(s.heading ?? '')} ${jBadge}${tools}</h2>`;
+  const shown = jh ? `<span title="${esc(s.heading ?? '')}">${esc(jh.kind.charAt(0).toUpperCase() + jh.kind.slice(1))}</span>` : esc(s.heading ?? '');
+  const heading = s.section === 0 ? `<p class="k-secno">${tools}</p>` : `<h2>${shown} ${jBadge}${tools}</h2>`;
   const unknown = s.section > 0 && doc.kind !== 'journal' && s.heading !== null && /^[a-z]+ through /.test(s.heading) && !jh
     ? `<p class="meta">${badge('unrecognised heading', 'muted')} shown as written</p>` : '';
   return { html: `<section id="s${s.section}" class="k-sec${ctx.target === s.section ? ' k-target' : ''}">${heading}${unknown}${out.join('\n')}</section>`, citeLine };
@@ -804,7 +1034,12 @@ function renderSection(doc: ParsedDoc, s: { section: number; heading: string | n
 
 const STATE_LABEL: Partial<Record<CiteState, string>> = { erased: 'erased', unavailable: 'unavailable' };
 
-function renderLine(doc: ParsedDoc, text: string, anchor: string, ctx: SectionCtx, isItem: boolean): { html: string; cited: boolean } {
+/**
+ * One line of an entry. `mark` is how the line is known, drawn as its bullet: `seen` (it cites a record), `told`
+ * (reported by someone else), `guess` (inferred or unverified) or `bare` (no evidence cited).
+ */
+function renderLine(doc: ParsedDoc, text: string, anchor: string, ctx: SectionCtx, isItem: boolean)
+  : { html: string; cited: boolean; mark: 'seen' | 'told' | 'guess' | 'bare' } {
   const c = lineCitations(text);
   const q = lineQualifiers(c.text);
   const rel = /^\[([^\]·]+?) · ([a-z]+)\] /.exec(c.text);
@@ -817,17 +1052,20 @@ function renderLine(doc: ParsedDoc, text: string, anchor: string, ctx: SectionCt
     const st = ctx.states.get(id) ?? 'unavailable';
     if (id === ctx.cite) cited = true;
     const label = STATE_LABEL[st];
-    return `${a(`${href('/knowledge/doc', { path: doc.path, cite: id }, ctx.state)}#${anchor}`, esc(shortId(id)),
+    if (!ctx.numbers.has(id)) ctx.numbers.set(id, ctx.numbers.size + 1);
+    return `${a(`${href('/knowledge/doc', { path: doc.path, cite: id }, ctx.state)}#${anchor}`, String(ctx.numbers.get(id) ?? ''),
       `class="k-cite k-cite-${st}" data-k-item title="${esc(id)}"${id === ctx.cite ? ' aria-current="true"' : ''}`)}${label ? ` ${badge(label, 'err')}` : ''}`;
   };
   const cites: string[] = [];
-  if (c.evidence.length) cites.push(`evidence ${c.evidence.map(chip).join(' ')}`);
+  if (c.evidence.length) cites.push(`<span class="k-sr">evidence</span>${c.evidence.map(chip).join(' ')}`);
   const more = compactCount(text);
   if (more !== null) cites.push(badge(`${more} more id${more === 1 ? '' : 's'} in the source file`, 'muted'));
   if (c.closes.length) cites.push(`closes ${c.closes.map(chip).join(' ')}`);
   if (isItem && c.evidence.length === 0 && c.closes.length === 0 && !NO_UNCITED.has(doc.kind)) tags.push(badge('no evidence cited', 'muted'));
   const opened = cited ? ` <a class="k-opened" href="#k-cite">opened below</a>` : '';
-  return { html: `${links(esc(c.text))}${tags.length ? ` ${tags.join('')}` : ''}${cites.length ? ` <span class="k-cites">· ${cites.join(' ')}</span>` : ''}${opened}`, cited };
+  const mark = q.indirect || rel?.[2] === 'reported' ? 'told' : q.unverified || rel?.[2] === 'inferred' ? 'guess'
+    : c.evidence.length + c.closes.length > 0 ? 'seen' : 'bare';
+  return { html: `${links(esc(c.text))}${tags.length ? ` ${tags.join('')}` : ''}${cites.length ? ` <span class="k-cites">${cites.join(' ')}</span>` : ''}${opened}`, cited, mark };
 }
 
 async function relatedEntries(deps: KnowledgeDeps, doc: ParsedDoc, files: readonly FileRow[], state: State): Promise<string> {
@@ -1079,7 +1317,7 @@ async function personPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<K
   if (!docPathOk(path) || docKind(path) !== 'person') throw new KnowledgeHttpError(400, 'a profile path (people/<name>.md) is required');
   const loaded = await loadDoc(deps, path, state.rev ?? null);
   if (!loaded) {
-    return page('Not found', knowledgeBody('browse', state, `<h1>${esc(path)}</h1>${emptyState('No such profile',
+    return page('Not found', knowledgeBody('people', state, `<h1>${esc(path)}</h1>${emptyState('No such profile',
       `${a(href('/knowledge/browse', { kind: 'person' }, state), 'Browse the people')}.`)}`), 404);
   }
   const doc = parseDoc(path, loaded.raw);
@@ -1135,8 +1373,8 @@ async function personPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<K
      aliasList(aliasOf(x.id))}`).join('; ')}</p>` : ''}</li>`;
     }).join('')}</ul>`);
   } else if (doc.markers.mention) {
-    parts.push(`<h2>Known only through mentions</h2><p>${badge('known only through mentions', 'warn')}This profile is anchored on a record that `
-      + `names the person (<code>sbrain-mention:</code>); it is bound to no account, so it cannot select a sender or recipient.</p>`
+    parts.push(`<h2>No linked account</h2><p>${badge('no linked account', 'warn')}This profile cites a source record `
+      + `(<code>sbrain-mention:</code>). The evidence may include direct conversations or mentions. This profile cannot select a sender or recipient.</p>`
       + `<p class="meta">Anchor: ${a(href('/knowledge/record', { id: doc.markers.mention }, state), `<code>${esc(doc.markers.mention)}</code>`, 'data-k-item')}</p>`);
   } else {
     parts.push(`<h2>No stored binding</h2><p>${badge('no stored binding', 'muted')}This profile names no account and no mention anchor. `
@@ -1176,7 +1414,7 @@ async function personPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<K
     parts.push(`<h2>Same name, different profile</h2><p class="meta">A shared name is not evidence of identity: these are kept separate.</p><ul class="k-list">${
       sameTitle.map((p) => `<li class="k-namesake">${badge('namesake', 'warn')}${a(href('/knowledge/person', { path: p.path }, state), esc(p.title ?? p.path), 'data-k-item')}
  <span class="meta"><code>${esc(p.path)}</code> · ${p.entities.length ? `bound to ${p.entities.map((e) => `<code>${esc(shortId(e))}</code>`).join(', ')}`
-   : p.mention ? 'known only through mentions' : 'no stored binding'}${p.entities.some((e) => mine.has(canonical(merges, e))) ? ' · binds the same account' : ' · a different account'}</span></li>`).join('')}${
+   : p.mention ? 'no linked account' : 'no stored binding'}${p.entities.some((e) => mine.has(canonical(merges, e))) ? ' · binds the same account' : ' · a different account'}</span></li>`).join('')}${
       twinsOut.map((t) => {
         const holders = profilesForEntity(profiles, merges, t.id);
         return `<li class="k-namesake">${badge('same account name', 'warn')}<strong>${esc(t.name)}</strong> <code>${esc(shortId(t.id))}</code>${
@@ -1202,7 +1440,7 @@ async function personPage(deps: KnowledgeDeps, req: KnowledgeRequest): Promise<K
       ? `<p class="meta">The latest ${latest.length}; ${a(href('/knowledge/timeline', { path }, state), 'the timeline')} has the rest.</p>` : ''}`
       : '<p class="meta">No stored record from these accounts.</p>'}`);
   }
-  return page(`${title}: identity`, knowledgeBody('browse', state, parts.join('\n')));
+  return page(`${title}: identity`, knowledgeBody('people', state, parts.join('\n')));
 }
 
 function aliasList(rows: readonly { alias_kind: string; value: string }[]): string {

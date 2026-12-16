@@ -1,8 +1,9 @@
 // D-402. Use original messages behind observations and direct name cues that
 // may have been lost in synthesis. Never enumerate the members of a group.
 import { z } from 'zod';
+import { profileSpellings } from '../harness/knowledge.js';
 import { archiveParts, splitText, type ArchiveCall } from './archive-input.js';
-import { memoryLanguage } from './memory-language.js';
+import { correctionGuidance, memoryLanguage } from './memory-language.js';
 import type { Observation, RecordRow } from './rebuild-history.js';
 import { pairKind, pairPrompt, profileIndex, storePairs, type Pair, type PairFact } from './relationships.js';
 import type { Person } from './synthesis.js';
@@ -29,8 +30,7 @@ function nameLookup(profiles: Profiles, accounts: Map<string, string>, people: M
     }
   }
   for (const [path, p] of profiles) {
-    const parts = /^(.+?)\s+\(([^()]+)\)$/.exec(p.title);
-    for (const name of parts ? parts.slice(1) : [p.title]) index(name, path);
+    for (const name of [p.title, ...p.aliases].flatMap(profileSpellings)) index(name, path);
   }
   for (const person of new Set(people.values())) {
     const path = accounts.get(person.ids[0]!) ?? null;
@@ -168,7 +168,7 @@ export async function buildPairs(wt: string, people: Map<string, Person>, record
   for (const batch of batches) {
     const part = batch.flat();
     if (!part.some((r) => r.primary)) continue;
-    const output = await call({ phase: 'pairs', route: 'absorb', system: prompt + '\n' + memoryLanguage,
+    const output = await call({ phase: 'pairs', route: 'absorb', system: prompt + '\n' + correctionGuidance + '\n' + memoryLanguage,
       input: render(part), schema,
       check: ({ facts }) => {
         for (const f of facts) {

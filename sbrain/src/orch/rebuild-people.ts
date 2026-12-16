@@ -3,13 +3,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { personSlug, profileIds } from '../harness/knowledge.js';
+import { personSlug, profileAliases, profileIds, profileSpellings } from '../harness/knowledge.js';
 import { archiveParts, splitText, type ArchiveCall } from './archive-input.js';
-import { memoryLanguage } from './memory-language.js';
+import { correctionGuidance, memoryLanguage } from './memory-language.js';
 import type { Observation, RecordRow } from './rebuild-history.js';
 import type { Person } from './synthesis.js';
 
-interface Subject { title: string; path: string; ids: string[]; material: Material[] }
+interface Subject { title: string; path: string; ids: string[]; aliases: string[]; material: Material[] }
 interface Material { text: string; ids: string[]; date: string; source: string; kind: string }
 const profiles = z.object({ memories: z.array(z.object({
   subject: z.number().int().positive(), heading: z.string().trim().min(1), text: z.string().trim().min(1),
@@ -54,7 +54,7 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
       if (occupied.has(file)) throw new Error('ambiguous account path');
     }
     occupied.add(file);
-    const subject: Subject = { title, path: file, ids, material: [] };
+    const subject: Subject = { title, path: file, ids, aliases: [], material: [] };
     subjects.push(subject);
     for (const id of ids) accounts.set(id, subject);
     const alias = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
@@ -70,6 +70,10 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
     const title = /^# (.+)$/m.exec(body)?.[1];
     if (!title) continue;
     const subject = accounts.get(ids[0] ?? '') ?? create(title, ids, path);
+    for (const alias of profileAliases(body)) {
+      subject.aliases.push(alias);
+      for (const name of [alias, ...profileSpellings(alias)]) indexName(name, subject);
+    }
     for (const id of new Set(body.match(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/ig))) {
       const row = byId.get(id);
       if (row) subject.material.push({ ids: [id], date: row.at.toISOString(), source: row.source,
@@ -126,7 +130,7 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
   const grouped = new Map<number, Map<string, Set<string>>>();
   for (const part of archiveParts(items, render, splitText)) {
     if (!part.length) continue;
-    const result = await call({ phase: 'relationships', route: 'absorb', system: prompt + '\n' + memoryLanguage,
+    const result = await call({ phase: 'relationships', route: 'absorb', system: prompt + '\n' + correctionGuidance + '\n' + memoryLanguage,
       input: render(part),
       schema: profiles, check: ({ memories }) => {
         for (const m of memories) if (m.evidence.some((n) => part[n - 1]?.subject !== m.subject)) {
@@ -153,7 +157,8 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
       .map(([heading, lines]) => '## ' + heading + '\n' + [...lines].join('\n'));
     const binding = subject.ids.length ? subject.ids.map((id) => 'sbrain-entity: ' + id).join('\n')
       : 'sbrain-mention: ' + blocks[0]!.split(' · evidence ')[1]!.slice(0, 36);
-    writeFileSync(join(wt, subject.path), binding + '\n# ' + subject.title + '\n\n' + blocks.join('\n\n') + '\n');
+    const header = [binding, '# ' + subject.title, ...subject.aliases.map((s) => 'sbrain-alias: ' + s)];
+    writeFileSync(join(wt, subject.path), header.join('\n') + '\n\n' + blocks.join('\n\n') + '\n');
   }
   return grouped.size;
 }

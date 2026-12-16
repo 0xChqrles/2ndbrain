@@ -3,50 +3,37 @@
 // are PNGs drawn here and encoded with zlib, so nothing binary is committed.
 
 import { crc32, deflateSync } from 'node:zlib';
+import { DESIGN_CSS, ICONS } from './design.js';
 import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge/index.js';
 
-export const APP_CSS = `
-:root { color-scheme: light dark; --bg: #f6f7f9; --fg: #1d2433; --muted: #5b6475; --card: #fff; --line: #d9dde5;
-  --accent: #2f5bd3; --ok: #1f7a3a; --err: #b42318; }
-@media (prefers-color-scheme: dark) { :root { --bg: #11151d; --fg: #e6e9ef; --muted: #9aa3b5; --card: #1a202b;
-  --line: #2c3443; --accent: #7ea2ff; --ok: #5fcf86; --err: #ff8a80; } }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 -apple-system, system-ui, sans-serif;
-  padding-bottom: env(safe-area-inset-bottom); }
-header { position: sticky; top: 0; display: flex; gap: 1rem; align-items: center; padding: .6rem 1rem;
-  padding-top: max(.6rem, env(safe-area-inset-top)); background: var(--card); border-bottom: 1px solid var(--line); z-index: 1; }
-header nav { display: flex; gap: .8rem; overflow-x: auto; }
-header nav a { color: var(--muted); text-decoration: none; }
-header nav a[aria-current="page"] { color: var(--fg); font-weight: 600; }
-main { max-width: 46rem; margin: 0 auto; padding: 1rem; }
-h1 { font-size: 1.25rem; margin: .2rem 0 1rem; } h2 { font-size: 1.05rem; margin: 1.4rem 0 .6rem; }
-.item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .8rem; margin: 0 0 .8rem; }
-.meta { color: var(--muted); font-size: .85rem; }
-pre { white-space: pre-wrap; word-break: break-word; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: .4rem 0; }
-.msg { margin: 0 0 .8rem; padding: .6rem .8rem; border-radius: 10px; border: 1px solid var(--line); background: var(--card); }
-.msg.owner { border-left: 4px solid var(--accent); }
-.msg .who { font-size: .8rem; color: var(--muted); margin-bottom: .2rem; }
-.msg p { margin: .4rem 0; } .msg pre { background: var(--bg); padding: .5rem; border-radius: 6px; overflow-x: auto; }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
-form { margin: .4rem 0; } form.inline { display: inline; }
-.buttons { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
-button, select, input[type=text], textarea { font: inherit; border-radius: 8px; border: 1px solid var(--line);
-  background: var(--card); color: var(--fg); padding: .5rem .8rem; }
-button { cursor: pointer; } button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-button.danger { color: var(--err); border-color: var(--err); }
-textarea { width: 100%; min-height: 6rem; }
-.notice { padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--line); }
-.notice.ok { border-color: var(--ok); color: var(--ok); } .notice.error { border-color: var(--err); color: var(--err); }
-a { color: var(--accent); }
-` + KNOWLEDGE_CSS;
+export { ICONS };
 
-/** The cockpit's only script: the service worker, push enrolment, and confirm prompts. No rendering of content. */
+/** The stylesheet: the design system (design.ts), then the Knowledge section's own rules. */
+export const APP_CSS = DESIGN_CSS + KNOWLEDGE_CSS;
+
+/**
+ * The cockpit's only script: the service worker, push enrolment, confirm prompts, and three comforts of the forms
+ * (Cmd or Ctrl+Enter sends, a text box grows with its text, a conversation opens at its last turn). No rendering of
+ * content.
+ */
 export const APP_JS = `'use strict';
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(function () {});
 document.addEventListener('submit', function (e) {
   var f = e.target;
   if (f && f.dataset && f.dataset.confirm && !window.confirm(f.dataset.confirm)) e.preventDefault();
 });
+document.addEventListener('keydown', function (e) {
+  var t = e.target;
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && t && t.tagName === 'TEXTAREA' && t.form) {
+    e.preventDefault();
+    if (t.form.requestSubmit) t.form.requestSubmit(); else t.form.submit();
+  }
+});
+function grow(t) { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; }
+document.addEventListener('input', function (e) { var t = e.target; if (t && t.tagName === 'TEXTAREA' && t.hasAttribute('data-grow')) grow(t); });
+Array.prototype.forEach.call(document.querySelectorAll('textarea[data-grow]'), grow);
+var end = document.querySelector('[data-end]');
+if (end && !location.hash) end.scrollIntoView({ block: 'end' });
 function csrf() { var m = document.querySelector('meta[name="sbrain-csrf"]'); return m ? m.content : ''; }
 function b64(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
   var r = atob(s), a = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) a[i] = r.charCodeAt(i); return a; }
@@ -87,23 +74,35 @@ self.addEventListener('notificationclick', function (e) {
 
 export const MANIFEST = JSON.stringify({
   name: 'sbrain cockpit', short_name: 'sbrain', start_url: '/', scope: '/', display: 'standalone',
-  background_color: '#1d2433', theme_color: '#1d2433',
+  background_color: '#08090a', theme_color: '#08090a',
   icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
     { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }],
 });
 
-/** A square PNG: a dark background with a light ring and dot (the app icon). */
+/** A square PNG: the mark (a ring, its centre dot in the signal colour, one satellite) on the cockpit's ground. */
 export function iconPng(size: number): Buffer {
   const rows: Buffer[] = [];
   const c = size / 2;
+  const bg = [8, 9, 10];
+  const ink = [237, 236, 231];
+  const hot = [255, 91, 31];
+  /** Coverage of a shape at a signed distance from its edge, in pixels (one pixel of smoothing). */
+  const cover = (d: number): number => Math.min(1, Math.max(0, 0.5 - d));
+  const sat = { x: c + size * 0.28 * Math.cos(-Math.PI / 4), y: c + size * 0.28 * Math.sin(-Math.PI / 4) };
   for (let y = 0; y < size; y++) {
     const row = Buffer.alloc(1 + size * 4);
     for (let x = 0; x < size; x++) {
-      const d = Math.hypot(x + 0.5 - c, y + 0.5 - c) / size;
-      const ring = d > 0.24 && d < 0.32;
-      const dot = d < 0.1;
-      const [r, g, b] = ring || dot ? [126, 162, 255] : [29, 36, 51];
-      row.set([r, g, b, 255], 1 + x * 4);
+      const px = x + 0.5;
+      const py = y + 0.5;
+      const d = Math.hypot(px - c, py - c);
+      const ds = Math.hypot(px - sat.x, py - sat.y);
+      let col = bg;
+      const mix = (to: number[], k: number): void => { col = col.map((v, i) => Math.round(v + ((to[i] ?? 0) - v) * k)); };
+      mix(ink, cover(Math.abs(d - size * 0.28) - size * 0.022)); // the ring
+      mix(bg, cover(ds - size * 0.085)); // a gap around the satellite
+      mix(ink, cover(ds - size * 0.05)); // the satellite
+      mix(hot, cover(d - size * 0.085)); // the centre
+      row.set([col[0] ?? 0, col[1] ?? 0, col[2] ?? 0, 255], 1 + x * 4);
     }
     rows.push(row);
   }

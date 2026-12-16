@@ -80,6 +80,18 @@ export function plain(text: string): string {
   return links(esc(text)).replace(/\n/g, '<br>');
 }
 
+/** The system's state, shown in the shell of every page: running or halted, the attention mode, what waits. */
+export interface ShellStatus {
+  halted: boolean;
+  /** The effective attention mode (normal, deep, meeting, off). */
+  mode: string;
+  /** Notifications held until a focus ends, and those waiting for a window. */
+  held: number;
+  waiting: number;
+  /** Review cards waiting on the owner (the inbox's count). */
+  drafts: number;
+}
+
 export interface PageOptions {
   /** The device's form token; set on every authenticated page. */
   csrf?: string | null;
@@ -91,18 +103,40 @@ export interface PageOptions {
   notice?: { text: string; kind: 'ok' | 'error' } | null;
   /** Reload the page every N seconds (a Lead turn in progress): a meta refresh, so no script is needed. */
   refreshSec?: number | null;
+  /** The system's state for the shell; without it the shell shows the navigation only. */
+  status?: ShellStatus | null;
+  /** The current section's own navigation, trusted markup built by this code: shown under the section's entry. */
+  subnav?: string | null;
+}
+
+const NAV: readonly (readonly [NonNullable<PageOptions['nav']>, string, string])[] = [
+  ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['knowledge', '/knowledge', 'Knowledge'], ['controls', '/controls', 'Controls']];
+
+function shellState(s: ShellStatus): 'halted' | 'focus' | 'running' {
+  return s.halted ? 'halted' : s.mode === 'normal' ? 'running' : 'focus';
+}
+
+/** The shell: the brand, the four sections (the current one's own navigation under it) and the system's state. */
+function shell(o: PageOptions): string {
+  const s = o.status ?? null;
+  const links = NAV.map(([k, href, label]) => `<a href="${href}"${o.nav === k ? ' aria-current="page"' : ''}${
+    k === 'inbox' && s && s.drafts > 0 ? ` data-n="${s.drafts}"` : ''}>${label}</a>${o.nav === k && o.subnav ? o.subnav : ''}`).join('');
+  const sys = !s ? '' : `<a class="sys" href="/controls" data-state="${shellState(s)}" title="Controls"><i class="led"></i><span class="sys-state">${
+    s.halted ? 'Halted' : 'Running'}</span><span class="sys-row"><span>Mode</span><b>${esc(s.mode)}</b></span><span class="sys-row"><span>Held</span><b>${
+    s.held}</b></span><span class="sys-row"><span>Window</span><b>${s.waiting}</b></span></a>`;
+  return `<header class="rail"><a class="brand" href="/"><i class="mark"></i>sbrain</a><nav class="sections" aria-label="Sections">${links}</nav>${sys}</header>`;
 }
 
 export function page(title: string, body: string, o: PageOptions = {}): string {
-  const nav = !o.csrf ? '' : `<nav>${[
-    ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['knowledge', '/knowledge', 'Knowledge'], ['controls', '/controls', 'Controls'],
-  ].map(([k, href, label]) => `<a href="${href}"${o.nav === k ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+  const bare = !o.csrf;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="same-origin">
-<meta name="theme-color" content="#1d2433">
+<meta name="theme-color" content="#08090a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f2ed" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="sbrain">
 ${o.csrf ? `<meta name="sbrain-csrf" content="${esc(o.csrf)}">` : ''}
 ${o.refreshSec ? `<meta http-equiv="refresh" content="${Math.max(2, Math.floor(o.refreshSec))}">` : ''}
@@ -112,10 +146,11 @@ ${o.refreshSec ? `<meta http-equiv="refresh" content="${Math.max(2, Math.floor(o
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
-</head><body>
-<header><strong>sbrain</strong>${nav}</header>
-<main${o.wide ? ' class="wide"' : ''}>
-${o.notice ? `<p class="notice ${o.notice.kind}">${esc(o.notice.text)}</p>` : ''}
+</head><body${bare ? ' class="bare"' : ''}${o.status ? ` data-state="${shellState(o.status)}"` : ''}>
+${bare ? '' : shell(o)}
+<main id="main"${o.wide ? ' class="wide"' : ''}>
+${bare ? '<p class="brand"><i class="mark"></i>sbrain</p>' : ''}
+${o.notice ? `<p class="notice ${o.notice.kind}" role="status">${esc(o.notice.text)}</p>` : ''}
 ${body}
 </main>
 </body></html>`;

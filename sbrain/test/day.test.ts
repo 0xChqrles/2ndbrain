@@ -17,6 +17,8 @@ import { memoryGetFile, memorySearch } from '../src/gate/memory.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
+import { commitPaths } from '../src/orch/knowledge.js';
+import { resolvePeople } from '../src/orch/rebuild-identities.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
 import { sha256 } from '../src/core/hash.js';
@@ -108,6 +110,33 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
   afterEach(async () => {
     await db.drop();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it('checks redirected profile questions against the merged candidate, keeping both accounts and names', async () => {
+    const x = await ingest('I am also called Green', '2026-12-07T09:00:00Z');
+    const y = await ingest('I work in the orchard', '2026-12-07T09:01:00Z');
+    await db.sql`UPDATE sources SET connector='telegram_user' WHERE id='sim'`;
+    const records = await replayRecords(db.sql, true);
+    const a = records.find((r) => r.id === x)!.author!, b = randomUUID();
+    records.find((r) => r.id === y)!.author = b;
+    const first = 'people/a.md', second = 'people/b.md';
+    writeFileSync(join(dir, first), 'sbrain-entity: ' + a + '\n# Sam\n\n## Essentials\n- Nickname · evidence ' + x + '\n');
+    writeFileSync(join(dir, second), 'sbrain-entity: ' + b + '\n# Green\n\n## Essentials\n- Orchard · evidence ' + y + '\n');
+    await commitPaths(dir, ['people'], 'Separate profiles');
+    const result = await resolvePeople(dir, new Map(), new Map(), records, '', async (p) => {
+      const out = p.schema.parse({ candidates: [{ left: 1, right: 2 }],
+        merges: [{ profiles: [1,2], basis: 'self_identification', reason: 'Même personne', evidence: [1,2] }] });
+      p.check!(out);
+      return out;
+    });
+    const head = await commitPaths(dir, ['people'], 'Joint profile');
+    const config = rebuildConfig.parse({ broadcasts: false, questions: [
+      { path: first, question: 'Sam?', expected: ['Orchard'] },
+      { path: second, question: 'Green?', expected: ['Nickname'] },
+    ] });
+    expect((await compareRecall(db.sql, dir, head!, config, now, zone)).passed).toBe(false);
+    expect(await compareRecall(db.sql, dir, head!, config, now, zone, result)).toMatchObject({ passed: true, bindings: true, candidate: [{ passed: true },{ passed: true }] });
+    expect(await namedProfiles(db.sql, 'personal', 'Green')).toEqual([]);
   });
 
   it('resumes verified pages into a private worktree and tests named recall without publishing', async () => {
@@ -263,8 +292,8 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     expect(named.map((p) => p.path)).toEqual(['people/sam.md']);
     expect(named[0]?.text).toContain('co-founded');
     expect(await namedProfiles(db.sql, 'synthetic', 'Same garden?')).toEqual([]);
-    await db.sql`UPDATE knowledge_files SET text='# Sam (Sammy)' WHERE path='people/sam.md' AND section=0`;
-    for (const question of ['Sam?', 'Sammy?', 'Sam (Sammy)?']) {
+    await db.sql`UPDATE knowledge_files SET text='# Sam (Sammy)\nsbrain-alias: Sam Lane (Sparrow)' WHERE path='people/sam.md' AND section=0`;
+    for (const question of ['Sam?', 'Sammy?', 'Sam (Sammy)?', 'Sam Lane?', 'Sparrow?']) {
       expect((await namedProfiles(db.sql, 'synthetic', question)).map((p) => p.path)).toEqual(['people/sam.md']);
     }
     await db.sql`UPDATE knowledge_files SET text='# Sam' WHERE path LIKE 'people/%' AND section=0`;

@@ -9,6 +9,7 @@
 // it did before, and a call with one returns the same value.
 
 import { activeJournal, experienceBlock, experiences, localDate } from './day.js';
+import { profileAliases, profileSpellings } from '../harness/knowledge.js';
 import { compactEvidence } from './knowledge.js';
 import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
@@ -151,16 +152,13 @@ const words = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerC
 
 export async function namedProfiles(sql: Db, domain: string, text: string) {
   const cue = ' ' + words(text) + ' ';
-  const titles = await sql<{ path: string; title: string }[]>`
-    SELECT path, substring(text from '(?n)^# ([^\n]+)') AS title
+  const headers = await sql<{ path: string; text: string }[]>`
+    SELECT path, text
     FROM knowledge_files WHERE section=0 AND path LIKE 'people/%' ORDER BY path`;
   const matches = new Map<string, string | null>();
-  for (const row of titles) {
-    const title = row.title ?? '';
-    // A profile may record a familiar nickname in parentheses. Resolve each
-    // spelling independently and suppress ambiguous cues across profiles.
-    const alias = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
-    for (const name of new Set((alias ? [alias[1]!, alias[2]!] : [title]).map(words))) {
+  for (const row of headers) {
+    const titles = [/^# (.+)$/m.exec(row.text)?.[1] ?? '', ...profileAliases(row.text)];
+    for (const name of new Set(titles.flatMap(profileSpellings).map(words))) {
       if (name && cue.includes(' ' + name + ' ')) matches.set(name, matches.has(name) ? null : row.path);
     }
   }

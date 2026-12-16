@@ -36,16 +36,20 @@ import { a, badge, emptyState, href, knowledgeBody, stamp, stateOf, type State }
 
 /** This module's stylesheet, appended to the cockpit's (no inline style: CSP). */
 export const CSS = `
-.k-fb-form label { display: block; margin: .6rem 0 .2rem; font-weight: 600; }
-.k-fb-form textarea.k-fb-text { min-height: 14rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9rem; }
+/* feedback and corrections */
+.k-fb-form { max-width: 52rem; margin-bottom: 1.4rem; } .k-fb-form .buttons { margin-top: 1.1rem; }
+.k-fb-form label { display: block; margin: 1.1rem 0 .4rem; font: 500 .72rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.k-fb-form textarea { font-size: 1rem; }
+.k-fb-form textarea.k-fb-text { min-height: 15rem; font: 400 .86rem/1.6 var(--mono); }
 .k-fb-form input[type=text] { width: 100%; }
-.k-fb-form fieldset { border: 0; padding: 0; margin: .4rem 0; } .k-fb-form fieldset label { display: inline; font-weight: normal; margin-right: .8rem; }
-.k-fb-section { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; background: var(--card); border: 1px solid var(--line);
-  border-radius: 8px; padding: .6rem; margin: .3rem 0 .8rem; }
-.k-fb-versions { display: grid; gap: .8rem; } @media (min-width: 60rem) { .k-fb-versions { grid-template-columns: 1fr 1fr; } }
-.k-fb-list { list-style: none; padding: 0; margin: 0; } .k-fb-list li { margin: 0 0 .6rem; }
-.k-fb-dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .8rem; } .k-fb-dl dt { color: var(--muted); }
-.k-fb-dl dd { margin: 0; overflow-wrap: anywhere; }
+.k-fb-form fieldset { border: 0; padding: 0; margin: .8rem 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+.k-fb-form fieldset legend { padding: 0; margin-bottom: .4rem; font: 500 .72rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.k-fb-form fieldset label { display: inline-flex; align-items: center; margin: 0; padding: .45rem .7rem; border: 1px solid var(--line-2); border-radius: 2px;
+  background: var(--bg-1); font: 500 .86rem/1 var(--sans); letter-spacing: 0; text-transform: none; color: var(--fg-2); cursor: pointer; }
+.k-fb-form fieldset label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.k-fb-section { font-size: .86rem; }
+.k-fb-versions { display: grid; gap: 1rem; } @media (min-width: 64rem) { .k-fb-versions { grid-template-columns: 1fr 1fr; } }
+.k-fb-list { list-style: none; padding: 0; margin: 0; } .k-fb-list li { margin: 0 0 .85rem; }
 `;
 
 /** This module's script, appended to the cockpit's single script (no inline script: CSP). */

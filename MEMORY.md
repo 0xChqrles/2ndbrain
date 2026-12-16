@@ -353,6 +353,25 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   Compare private known-answer questions on actual owner-turn recall in the live and temporary candidate
   indexes. Check expected profile paths, account bindings and answer cues. The result remains separate even
   when all checks pass. [UNVERIFIED] Semantic recall, disambiguation and historical coverage.
+- **Owner clarifications (D-419).** Preserve corrections for accuracy. Choose what to cover in a profile,
+  relationship review or retrospective from the underlying evidence. Use clarifications to settle contradictions,
+  identify people or supply a missing detail when relevant. Repetition and recency of corrections add no weight.
+  A clarification alone cannot establish a recurring pattern or a personality trait.
+- **Identity review across the roster (D-414).** After profile and pair extraction, compare all draft titles,
+  aliases, account names and brief context on Neon XHigh. Include complete short-name overlaps and standalone
+  email handoffs as leads. Compare across partitions. A cluster of possible matches only groups evidence for
+  review. The decision uses the original messages, with High selecting relevant and contradictory records
+  from oversized histories. XHigh can combine a disjoint group only with distinct cited evidence per member,
+  under D-391. A bound profile needs its own speaker evidence unless the owner explicitly identifies the
+  accounts. An exported display name never becomes a sender ID. Keep ambiguous cases separate.
+  Preserve a prior path when possible, account bindings, timestamps, attributions and cited lines. Record
+  the reason and sources under `## Identité`. Store former titles as `sbrain-alias: <title>` after the title.
+  These trigger unambiguous recall and future evidence lookup only. Redirect pairs, remove self-links and
+  follow reviewed redirects in candidate recall checks. The global retrospective sees the unified directory.
+  Recheck French and English friendship and closeness labels against their own sources, with direct-chat
+  activity and the source's median active days for context. A reply or friendly tone alone cannot establish
+  friendship. Preserve supported interpretations as `[unverified]`. Explicit wording requires a matching
+  source phrase. [UNVERIFIED] Coverage of nicknames, remaining namesakes and semantic judgments on real archives.
 - **Additional replay sources (D-400).** Read Apple Messages as an offline snapshot. Use message GUID and
   edit time for idempotent storage. Import eligible text from iMessage and optionally SMS and RCS. Exclude
   reactions, retractions, failed sends and empty media placeholders. Apple handles link via explicit
@@ -512,8 +531,8 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a
   `<recalled>` block in the user turn, after the live tail (ARCHITECTURE §5.3). The ids shown are recorded in the run's
   `context_manifest.recalled`. The agent still calls `memory_search` and reads `knowledge/` for anything else.
-- **Named people on main owner turns (D-397).** With daily context, a whole profile title in the owner's
-  message also recalls that file with compact evidence. Ignore case and accents, skip duplicate titles and
+- **Named people on main owner turns (D-397).** With daily context, a whole profile title or former title
+  (D-414) in the owner's message recalls that file with compact evidence. Ignore case and accents, skip duplicate titles and
   prefer a longer matching title over its substring. The file follows the ordinary session scope. Track
   content hashes in the thread to avoid reinserting unchanged profiles. Fresh sessions receive the current
   matches. Names never establish account links.
@@ -526,7 +545,9 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   recalled earlier, in the pack, the thread's own turn, or already given as a profile, today's or a journal entry.
   Without the sink they return the same values as before. Another revision (a commit, or the rebuild candidate) is a
   temporary `knowledge_files` filled from git, dated by its commit's time (`withIndex`/`withIndexAt`,
-  `orch/rebuild-eval.ts`, shared with `compareRecall`). Everything runs in one transaction that always rolls back, so
+  `orch/rebuild-eval.ts`, shared with `compareRecall`). Refresh query plans on that connection after loading
+  each temporary index so prepared lookups resolve the candidate (D-414, `test/day.test.ts`). The inspection
+  runs in one transaction that always rolls back, so
   recall state, threads, runs, jobs, claims' `use_count` and the live index are unchanged. An expected item that did
   not appear is explained only by what the path or the stored rows say; otherwise the page says the path gives no
   reason.

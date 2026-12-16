@@ -33,20 +33,23 @@ import { a, badge, emptyState, href, knowledgeBody, stamp, stateOf, tokenEstimat
 
 /** This module's stylesheet, appended to the cockpit's (no inline style: CSP). */
 export const CSS = `
-.k-ri-form { display: grid; gap: .5rem; margin: 0 0 1rem; }
-.k-ri-form label { display: block; font-size: .85rem; color: var(--muted); }
-.k-ri-form textarea { min-height: 3.5rem; }
-.k-ri-form input[type=text], .k-ri-form textarea { width: 100%; box-sizing: border-box; }
-@media (min-width: 40rem) { .k-ri-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; } }
-.k-ri-list { list-style: none; padding: 0; margin: .3rem 0 0; }
-.k-ri-list li { padding: .35rem 0; border-top: 1px solid var(--line); }
-.k-ri-list li:first-child { border-top: 0; }
-.k-ri-snip { white-space: pre-wrap; overflow-wrap: anywhere; margin: .2rem 0 0; }
-.k-ri-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; overflow-wrap: anywhere; }
-.k-ri-block { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow: auto; }
-.k-ri-inputs { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .8rem; margin: .3rem 0 0; }
-.k-ri-inputs dt { color: var(--muted); } .k-ri-inputs dd { margin: 0; overflow-wrap: anywhere; }
-.k-ri-reason { color: var(--muted); }
+/* the recall inspector */
+.k-ri-form { position: relative; display: grid; gap: .9rem; margin: 1rem 0 1.8rem; padding: 1.1rem 1.15rem 1.2rem; border: 1px solid var(--line); background: var(--bg-1); }
+.k-ri-form label { display: block; font: 500 .72rem/1.3 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.k-ri-form label .meta, .k-ri-form .meta { text-transform: none; letter-spacing: 0; font: 400 .8rem/1.4 var(--sans); }
+.k-ri-form textarea { min-height: 4rem; margin-top: .4rem; font-size: 1rem; }
+.k-ri-form input[type=text] { width: 100%; margin-top: .4rem; font: 500 .86rem/1.2 var(--mono); }
+.k-ri-form input[type=text], .k-ri-form textarea { background: var(--bg); }
+.k-ri-form button { justify-self: start; }
+.k-ri-row { display: grid; gap: .9rem; }
+@media (min-width: 40rem) { .k-ri-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .9rem; } }
+.k-ri-list { list-style: none; padding: 0; margin: .4rem 0 1.2rem; border-top: 1px solid var(--line); }
+.k-ri-list li { padding: .7rem 0; border-bottom: 1px solid var(--line); }
+.k-ri-snip { margin: .35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-2); font-size: .875rem; line-height: 1.5; max-height: 9rem; overflow: auto; }
+.k-ri-id { font: 500 .78rem/1.5 var(--mono); overflow-wrap: anywhere; text-decoration: none; color: var(--fg); }
+a.k-ri-id:hover { color: var(--accent); }
+.k-ri-block { max-height: 34rem; overflow: auto; border-color: var(--line-2); box-shadow: inset 2px 0 0 var(--accent); }
+.k-ri-reason { color: var(--fg-3); }
 `;
 
 /** This module's script, appended to the cockpit's single script (no inline script: CSP). Nothing needed. */

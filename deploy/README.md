@@ -166,6 +166,10 @@ messages. The source is `instagram-export`. Attachments are excluded. [UNVERIFIE
 
 Run `sudo sbrain absorb rebuild` on the signed-in Google plan. It verifies a private Git bundle, replays
 the full eligible history and writes `rebuild/status.json` with counts, progress and the candidate location.
+After `pairs`, the `identities` phase compares profiles across sources and the `closeness` phase reviews
+social labels. In the report, `identities.candidates` counts nominated profiles, `identities.reviewed`
+counts profiles with evidence sent for a decision, and `identities.merged` counts files folded into another.
+Inspect the cited reasons under `## Identité` and former titles under `sbrain-alias` in the candidate.
 Rerun the same command after interruption. Successful pages are reusable. An exit code of 0 with phase
 `ready` means the matching profile supplied every expected cue, excluded forbidden cues, kept tested
 bindings and the live base stayed unchanged. Phase `compare` means a check failed. Neither result publishes.

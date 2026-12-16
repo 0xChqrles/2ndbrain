@@ -91,7 +91,7 @@ export function activeJournal(files: ReadonlyMap<string, string>, today: string)
     for (const s of splitSections(body)) {
       const match = /^(observation|situation|pattern|summary) through (\d{4}-\d\d-\d\d|archive|open)$/.exec(s.heading ?? '');
       if (!match) continue;
-      for (const ref of / · closes ([a-f0-9 -]+)$/.exec(s.text)?.[1]?.split(' ') ?? []) closed.add(ref);
+      for (const ref of / · closes ([a-f0-9 -]+?)(?= · state \{|$)/.exec(s.text)?.[1]?.split(' ') ?? []) closed.add(ref);
       const evidence = / · evidence ([a-f0-9-]+)/.exec(s.text)?.[1];
       if (!evidence || (match[1] === 'situation' && closed.has(evidence))) continue;
       const id = `${path}#${s.section}`;

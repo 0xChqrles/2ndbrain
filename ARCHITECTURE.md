@@ -220,7 +220,8 @@ is the caller's activation, the callee and the question, so a re-ask after boot 
 reaches the first callee's effects (D-278). *As built (step 4b, D-329, D-331):* `case_get`, `case_update`,
 `consult_request` and `consult_reply` are gone with the case pipeline and consults: every session lists the same six
 tools, `memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start` and `notify_owner`, and the
-activation is the run's trigger, else the session. Every owner turn, web or `sbrain chat`, is a run on the owner's message;
+activation is the run's trigger, else the session. *As built (issue #105, D-422):* `memory_state {about, at?, sources?}`,
+read-only, gives the dated view of a subject (MEMORY §8.6). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
 an `attach` session is one activation for its whole length (D-278). The gate validates each
 call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 
@@ -337,6 +338,10 @@ the turn it happens, without `/new`, and the cached prefix is untouched.
 same `turnRecall` with an owner turn's inputs and an optional `explain` sink that only records what was shown and what
 was skipped and why. It can run against another revision of the index (a temporary `knowledge_files` from git, as the
 rebuild comparison does), and its transaction always rolls back, so no thread, run, job or index changes.
+
+*As built (issue #105, D-422):* the same turn gets a `<situation>` block: the conversations around what recall found, in
+order, and the open or settled entries about it, from `gate/state.ts` (MEMORY §8.6). It shares the turn's record of what
+was seen, so nothing is repeated.
 
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about

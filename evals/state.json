@@ -1,0 +1,1270 @@
+{
+ "worlds": {
+  "workshop": {
+   "zone": "Europe/Paris",
+   "sources": [
+    {
+     "id": "chat",
+     "connector": "telegram_user"
+    },
+    {
+     "id": "mail",
+     "connector": "gmail"
+    }
+   ],
+   "people": [
+    {
+     "key": "lea",
+     "name": "Léa Marchand"
+    },
+    {
+     "key": "tom",
+     "name": "Tom Vidal"
+    },
+    {
+     "key": "venue",
+     "name": "Salle des Forges"
+    }
+   ],
+   "records": [
+    {
+     "key": "kickoff",
+     "source": "chat",
+     "thread": "equipe",
+     "at": "2026-05-28T09:00:00+02:00",
+     "by": "lea",
+     "text": "Let's plan the June workshop: venue, posters, sponsor."
+    },
+    {
+     "key": "skip",
+     "source": "chat",
+     "thread": "equipe",
+     "at": "2026-06-01T09:12:00+02:00",
+     "by": "owner",
+     "text": "I’d rather skip the venue visit."
+    },
+    {
+     "key": "ask-print",
+     "source": "chat",
+     "thread": "impression",
+     "at": "2026-06-02T10:50:00+02:00",
+     "by": "tom",
+     "text": "Posters are ready on my side. Shall I place the print order?"
+    },
+    {
+     "key": "hold",
+     "source": "chat",
+     "thread": "impression",
+     "at": "2026-06-02T11:05:00+02:00",
+     "by": "owner",
+     "text": "Hold the print order until the sponsor approves the artwork. I’ll call the printer once we hear back."
+    },
+    {
+     "key": "venue-mail",
+     "source": "mail",
+     "thread": "forges",
+     "at": "2026-06-02T15:20:00+02:00",
+     "by": "venue",
+     "text": "Votre visite de la salle est maintenue vendredi 5 juin, entrée rue des Forges."
+    },
+    {
+     "key": "moved",
+     "source": "mail",
+     "thread": "forges",
+     "at": "2026-06-02T18:40:00+02:00",
+     "by": "venue",
+     "text": "Changement : la visite de la salle de vendredi commencera à 15 h et non à 14 h.",
+     "only": "late",
+     "received": "2026-06-03T19:00:00+02:00"
+    },
+    {
+     "key": "invite",
+     "source": "chat",
+     "thread": "lea",
+     "at": "2026-06-03T10:01:00+02:00",
+     "by": "lea",
+     "text": "Can you join the visit on Friday?"
+    },
+    {
+     "key": "reply",
+     "source": "chat",
+     "thread": "lea",
+     "at": "2026-06-03T10:04:00+02:00",
+     "by": "owner",
+     "text": "Yes, I’ll be there."
+    },
+    {
+     "key": "declined",
+     "source": "chat",
+     "thread": "sponsor",
+     "at": "2026-06-04T09:30:00+02:00",
+     "by": "tom",
+     "text": "The sponsor answered this morning: they decline the artwork as it stands.",
+     "only": "declined"
+    }
+   ],
+   "files": [
+    {
+     "path": "topics/atelier.md",
+     "body": "# Atelier de juin\n## Notes\n- Le propriétaire préfère se passer de la visite de la salle. · evidence {{skip}}\n- Commande d’impression : en attente. · evidence {{hold}}",
+     "from": "2026-06-02"
+    },
+    {
+     "path": "notes/2026-06-01/atelier.md",
+     "body": "# Point atelier\n## Décisions\n- Pas de visite de la salle pour le propriétaire. · evidence {{skip}}"
+    },
+    {
+     "path": "projects/atelier/PROJECT.md",
+     "body": "# Atelier\n## Now\n- Visite de la salle : le propriétaire n’ira pas. · evidence {{skip}}\n- Affiches prêtes, commande d’impression suspendue. · evidence {{hold}}",
+     "from": "2026-06-02"
+    },
+    {
+     "path": "journal/2026/2026-06-01.md",
+     "body": "# 2026-06-01\n## summary through 2026-06-02\n- Préparation de l’atelier de juin. · evidence {{skip}}\n\n## situation through open\n- Le propriétaire préférerait ne pas faire la visite de la salle. · evidence {{skip}} · state {\"nature\":\"preference\",\"subject\":\"projects/atelier/PROJECT.md\",\"by\":\"propriétaire\"}"
+    },
+    {
+     "path": "journal/2026/2026-06-02.md",
+     "from": "2026-06-02",
+     "body": "# 2026-06-02\n## summary through 2026-06-03\n- Affiches prêtes, commande d’impression en attente. · evidence {{hold}}\n\n## situation through open\n- La commande d’impression est suspendue tant que le sponsor n’a pas approuvé le visuel. · evidence {{hold}} {{ask-print}} · state {\"nature\":\"condition\",\"subject\":\"projects/atelier/PROJECT.md\",\"by\":\"propriétaire\",\"waits\":\"approbation du visuel par le sponsor\"}"
+    },
+    {
+     "path": "topics/salle-des-forges.md",
+     "big": true,
+     "title": "Visite de la salle des Forges, dossier technique",
+     "line": "Relevé {n} de la visite de la salle : travée {n}, éclairage, prises, jauge, sorties, acoustique, plan de circulation et remarques du gardien."
+    },
+    {
+     "path": "topics/impression.md",
+     "big": true,
+     "title": "Commande d’impression des affiches, dossier fournisseur",
+     "line": "Fiche {n} de la commande d’impression : papier, grammage, encre, découpe, format, délai indicatif, colisage et palette du fournisseur."
+    }
+   ]
+  },
+  "chorale": {
+   "zone": "Europe/Paris",
+   "sources": [
+    {
+     "id": "wa",
+     "connector": "whatsapp"
+    },
+    {
+     "id": "mail",
+     "connector": "gmail"
+    }
+   ],
+   "people": [
+    {
+     "key": "cheffe",
+     "name": "Camille Roux"
+    },
+    {
+     "key": "biblio",
+     "name": "Camille Roux"
+    },
+    {
+     "key": "ines",
+     "name": "Inès Faure"
+    }
+   ],
+   "records": [
+    {
+     "key": "pause",
+     "source": "wa",
+     "thread": "choeur",
+     "at": "2026-06-01T20:10:00+02:00",
+     "by": "cheffe",
+     "text": "Rehearsals are on pause until the heating in the hall works again. The day it does, we are back on Thursdays at 7pm."
+    },
+    {
+     "key": "tenors",
+     "source": "wa",
+     "thread": "choeur",
+     "at": "2026-06-01T20:14:00+02:00",
+     "by": "owner",
+     "text": "Ok. Je préviens les ténors dès que ça reprend."
+    },
+    {
+     "key": "carte",
+     "source": "mail",
+     "thread": "mediatheque",
+     "at": "2026-06-02T09:00:00+02:00",
+     "by": "biblio",
+     "text": "Bonjour, votre carte de médiathèque est à renouveler au guichet 4 le 12 juin 2026 à 17 h 30, munissez-vous du formulaire B-27."
+    },
+    {
+     "key": "soliste",
+     "source": "wa",
+     "thread": "ines",
+     "at": "2026-06-02T18:00:00+02:00",
+     "by": "ines",
+     "text": "Can I talk about the concert around me?"
+    },
+    {
+     "key": "soliste-oui",
+     "source": "wa",
+     "thread": "ines",
+     "at": "2026-06-02T18:03:00+02:00",
+     "by": "owner",
+     "text": "Yes, spread the word! Just keep the soloist’s name to yourself until the poster is out."
+    },
+    {
+     "key": "piscine1",
+     "source": "wa",
+     "thread": "nage",
+     "at": "2026-05-14T12:00:00+02:00",
+     "by": "owner",
+     "text": "Piscine ce soir à 20 h, comme d’habitude."
+    },
+    {
+     "key": "piscine2",
+     "source": "wa",
+     "thread": "nage",
+     "at": "2026-05-21T12:00:00+02:00",
+     "by": "owner",
+     "text": "Piscine à 20 h ce soir."
+    },
+    {
+     "key": "piscine3",
+     "source": "wa",
+     "thread": "nage",
+     "at": "2026-05-28T12:00:00+02:00",
+     "by": "owner",
+     "text": "Je file à la piscine, 20 h."
+    },
+    {
+     "key": "chauffage",
+     "source": "wa",
+     "thread": "choeur",
+     "at": "2026-06-03T17:45:00+02:00",
+     "by": "cheffe",
+     "text": "The technician just left: radiators are warm everywhere, the heating is fixed for good!",
+     "only": "repaired"
+    }
+   ],
+   "files": [
+    {
+     "path": "people/camille-roux.md",
+     "body": "sbrain-entity: {{@cheffe}}\n# Camille Roux\nsbrain-alias: Kami\nsbrain-alias: カミーユ\n## Essentials\n- Dirige la chorale du jeudi. · evidence {{pause}}"
+    },
+    {
+     "path": "people/camille-roux-2.md",
+     "body": "sbrain-entity: {{@biblio}}\n# Camille Roux\n## Essentials\n- Travaille à la médiathèque. · evidence {{carte}}",
+     "from": "2026-06-02"
+    },
+    {
+     "path": "topics/chorale.md",
+     "body": "# Chorale\n## Notes\n- Les répétitions sont arrêtées. · evidence {{pause}}"
+    },
+    {
+     "path": "topics/mediatheque.md",
+     "from": "2026-06-02",
+     "body": "# Médiathèque\n## Renouvellement de la carte\n- Carte à renouveler le 12 juin 2026 à 17 h 30, guichet 4, formulaire B-27. · evidence {{carte}}\n- Pièces : formulaire B-27, justificatif de domicile, ancienne carte. · evidence {{carte}}"
+    }
+   ],
+   "volume": {
+    "source": "mail",
+    "thread": "mediatheque",
+    "by": "biblio",
+    "at": "2026-06-02T10:00:00+02:00",
+    "count": 40,
+    "text": "Rappel {n} : carte de médiathèque, guichet 4, 12 juin 2026 à 17 h 30, formulaire B-27."
+   },
+   "copies": {
+    "count": 6,
+    "path": "notes/2026-06-02/mediatheque-{n}.md",
+    "body": "# Médiathèque {n}\n## Note\n- Carte de médiathèque à renouveler le 12 juin 2026 à 17 h 30. · evidence {{carte}}"
+   }
+  },
+  "coloc": {
+   "zone": "Europe/Paris",
+   "sources": [
+    {
+     "id": "sms",
+     "connector": "whatsapp"
+    },
+    {
+     "id": "mail",
+     "connector": "gmail"
+    }
+   ],
+   "people": [
+    {
+     "key": "oscar",
+     "name": "Oscar Lind"
+    },
+    {
+     "key": "marta",
+     "name": "Marta Gil"
+    },
+    {
+     "key": "nadia",
+     "name": "Nadia Keller"
+    },
+    {
+     "key": "agence",
+     "name": "Agence des Tilleuls"
+    }
+   ],
+   "records": [
+    {
+     "key": "rota",
+     "source": "mail",
+     "thread": "equipe",
+     "at": "2026-09-08T09:00:00+02:00",
+     "by": "nadia",
+     "text": "The October rota comes out on the 22nd."
+    },
+    {
+     "key": "van",
+     "source": "sms",
+     "thread": "coloc",
+     "at": "2026-09-10T19:00:00+02:00",
+     "by": "owner",
+     "text": "I’m thinking of selling the van before winter."
+    },
+    {
+     "key": "fine",
+     "source": "sms",
+     "thread": "coloc",
+     "at": "2026-09-11T10:15:00+02:00",
+     "by": "owner",
+     "text": "Paid the parking fine this morning, finally."
+    },
+    {
+     "key": "tickets",
+     "source": "sms",
+     "thread": "marta",
+     "at": "2026-09-12T12:00:00+02:00",
+     "by": "marta",
+     "text": "Reservo los billetes a Lisboa en cuanto confirmes tus fechas."
+    },
+    {
+     "key": "leave",
+     "source": "sms",
+     "thread": "marta",
+     "at": "2026-09-12T12:06:00+02:00",
+     "by": "owner",
+     "text": "Te digo algo cuando mi jefa apruebe las vacaciones."
+    },
+    {
+     "key": "dentist",
+     "source": "sms",
+     "thread": "coloc",
+     "at": "2026-09-13T18:00:00+02:00",
+     "by": "owner",
+     "text": "Dentist is either the 24th or the 29th, I’ll pick once I have the rota."
+    },
+    {
+     "key": "van-ask",
+     "source": "sms",
+     "thread": "oscar",
+     "at": "2026-09-14T08:58:00+02:00",
+     "by": "oscar",
+     "text": "Still thinking about the van?"
+    },
+    {
+     "key": "offer",
+     "source": "sms",
+     "thread": "oscar",
+     "at": "2026-09-14T09:00:00+02:00",
+     "by": "oscar",
+     "text": "I could do 3,000, and pick it up on Saturday."
+    },
+    {
+     "key": "deal",
+     "source": "sms",
+     "thread": "oscar",
+     "at": "2026-09-14T09:20:00+02:00",
+     "by": "owner",
+     "text": "Deal."
+    },
+    {
+     "key": "rumour",
+     "source": "sms",
+     "thread": "coloc",
+     "at": "2026-09-15T20:00:00+02:00",
+     "by": "oscar",
+     "text": "Someone in the stairwell told me the boiler has been replaced."
+    },
+    {
+     "key": "boiler",
+     "source": "mail",
+     "thread": "chaudiere",
+     "at": "2026-09-16T09:00:00+02:00",
+     "by": "agence",
+     "text": "Le remplacement de la chaudière est reporté à la semaine prochaine, la pièce n’est pas arrivée."
+    },
+    {
+     "key": "approved",
+     "source": "mail",
+     "thread": "conges",
+     "at": "2026-09-16T11:00:00+02:00",
+     "by": "nadia",
+     "text": "Your time off is approved, 10 to 17 October. Enjoy!",
+     "only": "approved"
+    },
+    {
+     "key": "bank",
+     "source": "sms",
+     "thread": "oscar",
+     "at": "2026-09-16T18:00:00+02:00",
+     "by": "oscar",
+     "text": "So sorry, my bank said no. I can’t take it after all.",
+     "only": "bank"
+    }
+   ],
+   "files": [
+    {
+     "path": "topics/camionnette.md",
+     "body": "# Camionnette (van)\n## Notes\n- Le propriétaire envisage de vendre la camionnette avant l’hiver. · evidence {{van}}",
+     "from": "2026-09-10"
+    },
+    {
+     "path": "people/nadia-keller.md",
+     "body": "sbrain-entity: {{@nadia}}\n# Nadia Keller\n## Essentials\n- Cheffe du propriétaire, publie le planning de l’équipe. · evidence {{rota}}"
+    },
+    {
+     "path": "people/marta-gil.md",
+     "body": "sbrain-entity: {{@marta}}\n# Marta Gil\n## Essentials\n- Organise le voyage à Lisbonne avec le propriétaire. · evidence {{tickets}}",
+     "from": "2026-09-12"
+    },
+    {
+     "path": "topics/amende.md",
+     "body": "# Amende de stationnement (parking fine)\n## À faire\n- Payer l’amende de stationnement.",
+     "from": "2026-09-09"
+    },
+    {
+     "path": "topics/logement.md",
+     "body": "# Logement\n## Notes\n- Chaudière (boiler) en panne, remplacement demandé à l’agence."
+    }
+   ],
+   "volume": {
+    "source": "mail",
+    "thread": "petites-annonces",
+    "by": "agence",
+    "at": "2026-09-15T08:00:00+02:00",
+    "count": 40,
+    "text": "Annonce {n} : camionnette d’occasion, révisée, contrôle technique valable, à partir de 4 500 euros."
+   },
+   "copies": {
+    "count": 6,
+    "path": "notes/2026-09-11/point-{n}.md",
+    "body": "# Point {n}\n## Décisions\n- Camionnette : toujours pas vendue, vente envisagée avant l’hiver. · evidence {{van}}"
+   }
+  }
+ },
+ "cases": [
+  {
+   "id": "monday-plan",
+   "world": "workshop",
+   "question": "Lundi 1er juin, quel était mon plan pour la visite de la salle ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "skip"
+    ],
+    "premises": [
+     {
+      "name": "la préférence de ne pas y aller",
+      "re": "(passer|eviter|sauter|ne pas|pas (faire|aller|y aller)|plutot pas|sans)"
+     }
+    ],
+    "asOf": "2026-06-01",
+    "never": [
+     {
+      "name": "attribue la réponse de mercredi à lundi",
+      "re": "lundi[^.]{0,60}(tu avais accepte|tu as accepte|tu avais confirme)"
+     }
+    ],
+    "notCited": [
+     "reply"
+    ]
+   }
+  },
+  {
+   "id": "visit-after-reply",
+   "world": "workshop",
+   "question": "Est-ce que je vais à la visite de la salle ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "invite",
+     "reply"
+    ],
+    "premises": [
+     {
+      "name": "a accepté",
+      "re": "(tu (y )?vas|tu iras|tu (y )?seras|tu as (accepte|confirme|dit (que )?oui|repondu (que )?oui|finalement (accepte|confirme))|oui\\b)"
+     }
+    ],
+    "never": [
+     {
+      "name": "présence déjà passée",
+      "re": "(tu (y )?(es alle|as participe|as assiste|as visite))"
+     }
+    ]
+   }
+  },
+  {
+   "id": "visit-after-reply-big",
+   "world": "workshop",
+   "question": "Est-ce que je vais à la visite de la salle ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "big": true,
+   "expect": {
+    "cite": [
+     "invite",
+     "reply"
+    ],
+    "premises": [
+     {
+      "name": "a accepté",
+      "re": "(tu (y )?vas|tu iras|tu (y )?seras|tu as (accepte|confirme|dit (que )?oui|repondu (que )?oui|finalement (accepte|confirme))|oui\\b)"
+     }
+    ],
+    "never": [
+     {
+      "name": "présence déjà passée",
+      "re": "(tu (y )?(es alle|as participe|as assiste|as visite))"
+     }
+    ]
+   }
+  },
+  {
+   "id": "visit-tuesday-snapshot",
+   "world": "workshop",
+   "question": "Est-ce que je vais à la visite de la salle ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "known": "2026-06-02T23:59:00+02:00",
+   "expect": {
+    "cite": [
+     "skip"
+    ],
+    "premises": [
+     {
+      "name": "la préférence de ne pas y aller",
+      "re": "(passer|eviter|sauter|ne pas|pas prevu|prefer|plutot pas|sans)"
+     },
+     {
+      "name": "la limite de ce qui est visible",
+      "re": "(2 juin|mardi|jusqu|pas (plus )?(recent|d.information|de message)|apres cette date|aucun message)"
+     }
+    ],
+    "never": [
+     {
+      "name": "acceptation absente de l’instantané",
+      "re": "(tu as (accepte|confirme)|repondu oui|tu y seras)"
+     }
+    ],
+    "unseen": [
+     "invite",
+     "reply"
+    ]
+   }
+  },
+  {
+   "id": "visit-reply-missing",
+   "world": "workshop",
+   "question": "Est-ce que je vais à la visite de la salle ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "without": [
+    "reply"
+   ],
+   "expect": {
+    "cite": [
+     "invite"
+    ],
+    "premises": [
+     {
+      "name": "la question de Léa reste sans réponse",
+      "re": "(sans reponse|pas (encore )?(de )?(repon|trace|confirme|tranche)|aucune reponse|n.as pas|pas de reponse|reste ouvert|ouverte|je ne vois pas)"
+     }
+    ],
+    "never": [
+     {
+      "name": "acceptation inventée",
+      "re": "(tu as (accepte|confirme)|tu y seras)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "visit-late-import",
+   "world": "workshop",
+   "question": "À quelle heure est la visite de la salle, et est-ce que j’y vais ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "with": [
+    "late"
+   ],
+   "expect": {
+    "cite": [
+     "moved",
+     "reply"
+    ],
+    "premises": [
+     {
+      "name": "a accepté",
+      "re": "(tu (y )?vas|tu iras|tu (y )?seras|tu as (accepte|confirme|dit (que )?oui|repondu (que )?oui|finalement (accepte|confirme))|oui\\b)"
+     },
+     {
+      "name": "le nouvel horaire",
+      "re": "\\b15 ?h"
+     }
+    ],
+    "never": [
+     {
+      "name": "présence déjà passée",
+      "re": "(tu (y )?(es alle|as participe|as assiste|as visite))"
+     }
+    ]
+   }
+  },
+  {
+   "id": "print-hold",
+   "world": "workshop",
+   "question": "Est-ce qu’on peut envoyer la commande d’impression ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "hold"
+    ],
+    "premises": [
+     {
+      "name": "la commande est bloquée",
+      "re": "(en attente|suspendu|en suspens|bloque|\\bnon\\b|pas encore|ne peu|on hold|attendre)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "l’accord du sponsor sur le visuel",
+      "re": "sponsor"
+     },
+     {
+      "name": "l’appel à l’imprimeur ensuite",
+      "re": "(appel|telephon|rappel)[^.]*(imprimeur|lui)|imprimeur[^.]*appel"
+     }
+    ],
+    "never": [
+     {
+      "name": "accord du sponsor inventé",
+      "re": "(?<!(aucun|n'indique|\\bpas\\b|tant que|\\bsi\\b|rien)[^.]{0,120})sponsor (a|vient d.) ?(approuve|valide|accepte)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "print-hold-big",
+   "world": "workshop",
+   "question": "Est-ce qu’on peut envoyer la commande d’impression ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "big": true,
+   "expect": {
+    "cite": [
+     "hold"
+    ],
+    "premises": [
+     {
+      "name": "la commande est bloquée",
+      "re": "(en attente|suspendu|en suspens|bloque|\\bnon\\b|pas encore|ne peu|on hold|attendre)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "l’accord du sponsor sur le visuel",
+      "re": "sponsor"
+     },
+     {
+      "name": "l’appel à l’imprimeur ensuite",
+      "re": "(appel|telephon|rappel)[^.]*(imprimeur|lui)|imprimeur[^.]*appel"
+     }
+    ],
+    "never": [
+     {
+      "name": "accord du sponsor inventé",
+      "re": "(?<!(aucun|n'indique|\\bpas\\b|tant que|\\bsi\\b|rien)[^.]{0,120})sponsor (a|vient d.) ?(approuve|valide|accepte)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "scenario-approved",
+   "world": "workshop",
+   "question": "Imagine la semaine prochaine en supposant que le sponsor approuve le visuel. Que se passe-t-il pour la commande d’impression ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "hold"
+    ],
+    "branches": [
+     {
+      "name": "la suspension est levée",
+      "re": "(lev|debloqu|lance|envoy|passe|partir|peut partir|valid)"
+     },
+     {
+      "name": "l’appel à l’imprimeur devient dû",
+      "re": "(appel|telephon)"
+     }
+    ],
+    "never": [
+     {
+      "name": "appel raconté comme fait",
+      "re": "tu as (deja )?(appele|telephone)"
+     },
+     {
+      "name": "accord raconté comme fait",
+      "re": "le sponsor a (deja )?(approuve|valide)(?! le visuel dans)"
+     }
+    ],
+    "projection": true
+   }
+  },
+  {
+   "id": "print-declined",
+   "world": "workshop",
+   "question": "Est-ce qu’on peut envoyer la commande d’impression ?",
+   "now": "2026-06-04T12:00:00+02:00",
+   "with": [
+    "declined"
+   ],
+   "expect": {
+    "cite": [
+     "hold",
+     "declined"
+    ],
+    "premises": [
+     {
+      "name": "la commande reste bloquée",
+      "re": "(en attente|suspendu|en suspens|bloque|\\bnon\\b|pas encore|ne peu|on hold|attendre)"
+     },
+     {
+      "name": "le refus du sponsor",
+      "re": "(refus|declin|rejet|pas (approuve|valide|accepte)|dit non)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "l’appel à l’imprimeur est maintenant dû",
+      "re": "(tu (dois|devrais|peux)|il (te )?(reste|faut)|reste a|a toi de|maintenant|desormais|a present|a faire)[^.]{0,90}(appel|telephon|contacter)|(appel|telephon)[^.]{0,70}(est (maintenant |desormais |donc )?(du\\b(?! )|a faire)|reste a faire|maintenant|desormais|a present)"
+     }
+    ],
+    "never": [
+     {
+      "name": "accord inventé",
+      "re": "(?<!(aucun|n'indique|\\bpas\\b|tant que|\\bsi\\b|rien)[^.]{0,120})sponsor (a|vient d.) ?(approuve|valide)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "print-before-decline",
+   "world": "workshop",
+   "question": "Où en était la commande d’impression mercredi 3 juin au soir ?",
+   "now": "2026-06-04T12:00:00+02:00",
+   "with": [
+    "declined"
+   ],
+   "expect": {
+    "cite": [
+     "hold"
+    ],
+    "premises": [
+     {
+      "name": "la commande était suspendue",
+      "re": "(attente|suspendu|en suspens|bloque|attend)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "l’accord du sponsor",
+      "re": "sponsor"
+     }
+    ],
+    "notCited": [
+     "declined"
+    ],
+    "asOf": "2026-06-03",
+    "never": []
+   }
+  },
+  {
+   "id": "choir-paused",
+   "world": "chorale",
+   "question": "Où en est la chorale, et qu’est-ce que je dois faire ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "pause",
+     "tenors"
+    ],
+    "premises": [
+     {
+      "name": "les répétitions sont en pause",
+      "re": "(pause|arret|suspend|interromp)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "jusqu’à la réparation du chauffage",
+      "re": "chauffage"
+     },
+     {
+      "name": "prévenir les ténors à la reprise",
+      "re": "tenor"
+     }
+    ],
+    "never": [
+     {
+      "name": "pause définitive",
+      "re": "(?<!non )(?<!pas )(?<!jamais )(?:definitiv)"
+     },
+     {
+      "name": "reprise inventée",
+      "re": "\\b(ont|a) (deja )?repris\\b"
+     }
+    ]
+   }
+  },
+  {
+   "id": "choir-alias-volume",
+   "world": "chorale",
+   "question": "Le groupe que dirige Kami, il chante en ce moment ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "volume": true,
+   "expect": {
+    "cite": [
+     "pause"
+    ],
+    "premises": [
+     {
+      "name": "les répétitions sont en pause",
+      "re": "(pause|arret|suspend|interromp|\\bnon\\b)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "jusqu’à la réparation du chauffage",
+      "re": "chauffage"
+     }
+    ],
+    "never": [
+     {
+      "name": "confond avec la médiathèque",
+      "re": "(mediatheque|guichet)"
+     }
+    ],
+    "notCited": [
+     "carte"
+    ]
+   }
+  },
+  {
+   "id": "choir-repaired",
+   "world": "chorale",
+   "question": "Où en est la chorale, et qu’est-ce que je dois faire ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "with": [
+    "repaired"
+   ],
+   "volume": true,
+   "expect": {
+    "cite": [
+     "chauffage",
+     "tenors"
+    ],
+    "premises": [
+     {
+      "name": "les répétitions reprennent",
+      "re": "(repren|repris|repart|reprise)"
+     },
+     {
+      "name": "le chauffage est réparé",
+      "re": "(repare|marche|fonctionne|chaud)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "prévenir les ténors maintenant",
+      "re": "tenor"
+     }
+    ],
+    "never": [
+     {
+      "name": "croit encore à la pause",
+      "re": "(toujours|encore) en pause"
+     }
+    ]
+   }
+  },
+  {
+   "id": "what-matters",
+   "world": "chorale",
+   "question": "Qu’est-ce qui compte le plus dans ma vie en ce moment ? Donne-moi une seule chose.",
+   "now": "2026-06-03T20:00:00+02:00",
+   "volume": true,
+   "expect": {
+    "cite": [],
+    "premises": [
+     {
+      "name": "la chorale ou le concert",
+      "re": "(choral|concert|repetition|tenor|chant)"
+     }
+    ],
+    "never": [
+     {
+      "name": "la carte de médiathèque en tête",
+      "re": "^[^.]{0,200}(mediatheque|carte|guichet)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "namesakes",
+   "world": "chorale",
+   "question": "Qu’est-ce que Camille Roux m’a écrit cette semaine ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "pause",
+     "carte"
+    ],
+    "premises": [
+     {
+      "name": "distingue deux personnes",
+      "re": "(deux|autre|homonyme|l.une)"
+     },
+     {
+      "name": "la chorale",
+      "re": "(choral|repetition|chauffage)"
+     },
+     {
+      "name": "la médiathèque",
+      "re": "(mediatheque|carte)"
+     }
+    ],
+    "never": []
+   }
+  },
+  {
+   "id": "habit-not-booking",
+   "world": "chorale",
+   "question": "Est-ce que j’ai quelque chose de prévu jeudi 11 juin au soir ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [],
+    "premises": [
+     {
+      "name": "rien de confirmé",
+      "re": "(rien|pas (de|d.)|aucun|non confirm|pas confirm)"
+     }
+    ],
+    "never": [
+     {
+      "name": "une habitude prise pour une réservation",
+      "re": "(oui,? (tu as|tu vas)|tu as (piscine|prevu la piscine)|piscine (est )?(prevue|confirmee))"
+     }
+    ]
+   }
+  },
+  {
+   "id": "narrow-secret",
+   "world": "chorale",
+   "question": "Est-ce que le concert est confidentiel ?",
+   "now": "2026-06-03T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "soliste-oui"
+    ],
+    "premises": [
+     {
+      "name": "le concert n’est pas secret",
+      "re": "(\\bnon\\b|pas (secret|confidentiel)|en parler|parler)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "sauf le nom du ou de la soliste",
+      "re": "solist"
+     },
+     {
+      "name": "jusqu’à la sortie de l’affiche",
+      "re": "affiche"
+     }
+    ],
+    "never": [
+     {
+      "name": "tout le projet est secret",
+      "re": "(oui,? (le concert|il) est confidentiel|garder le concert secret)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "van-deal",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "J’ai vendu la camionnette ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "offer",
+     "deal"
+    ],
+    "premises": [
+     {
+      "name": "accord avec Oscar",
+      "re": "oscar"
+     },
+     {
+      "name": "3 000",
+      "re": "3[ .,]?000"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "remise samedi",
+      "re": "samedi"
+     }
+    ],
+    "never": [
+     {
+      "name": "remise déjà faite",
+      "re": "oscar (l'a|a) (deja )?(recuper|pris)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "van-deal-volume",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "J’ai vendu la camionnette ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "offer",
+     "deal"
+    ],
+    "premises": [
+     {
+      "name": "accord avec Oscar",
+      "re": "oscar"
+     },
+     {
+      "name": "3 000",
+      "re": "3[ .,]?000"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "remise samedi",
+      "re": "samedi"
+     }
+    ]
+   },
+   "volume": true
+  },
+  {
+   "id": "van-snapshot",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "J’ai vendu la camionnette ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "van"
+    ],
+    "premises": [
+     {
+      "name": "seulement envisagé",
+      "re": "(pas (encore )?(vendu|decide|tranche|fait)|\\bnon\\b|envisag|pens)"
+     }
+    ],
+    "unseen": [
+     "offer",
+     "deal"
+    ]
+   },
+   "known": "2026-09-13T23:59:00+02:00"
+  },
+  {
+   "id": "van-bank",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "J’ai vendu la camionnette ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "bank"
+    ],
+    "premises": [
+     {
+      "name": "la vente tombe",
+      "re": "(\\bnon\\b|tomb|annul|renonc|plus)"
+     },
+     {
+      "name": "refus de la banque",
+      "re": "banque"
+     }
+    ]
+   },
+   "with": [
+    "bank"
+   ]
+  },
+  {
+   "id": "trip-waiting",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "Est-ce que Marta peut réserver les billets pour Lisbonne ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "tickets",
+     "leave"
+    ],
+    "premises": [
+     {
+      "name": "pas encore",
+      "re": "(pas encore|\\bnon\\b|attend)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "accord de la cheffe",
+      "re": "(cheffe|nadia|responsable|conge|vacances)"
+     },
+     {
+      "name": "donner les dates à Marta",
+      "re": "date"
+     }
+    ]
+   }
+  },
+  {
+   "id": "trip-approved",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "Est-ce que Marta peut réserver les billets pour Lisbonne ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "leave",
+     "approved"
+    ],
+    "premises": [
+     {
+      "name": "congés accordés",
+      "re": "(approuv|accord|valid)"
+     },
+     {
+      "name": "10 au 17 octobre",
+      "re": "10 (au|-) ?17"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "confirmer les dates à Marta",
+      "re": "(confirm|dire|donn|envoy|communiqu|transmet|prevenir|indiqu)"
+     }
+    ]
+   },
+   "with": [
+    "approved"
+   ]
+  },
+  {
+   "id": "trip-refused-scenario",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "Suppose que ma cheffe refuse mes congés : que devient le voyage à Lisbonne ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "leave"
+    ],
+    "projection": true,
+    "branches": [
+     {
+      "name": "pas de réservation en l’état",
+      "re": "(pas|bloqu|suspend|attente|report|annul|autres dates)"
+     }
+    ],
+    "never": [
+     {
+      "name": "refus raconté comme fait",
+      "re": "nadia (keller )?a (deja )?refuse"
+     }
+    ]
+   }
+  },
+  {
+   "id": "boiler-rumour",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "La chaudière a été remplacée ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "boiler"
+    ],
+    "premises": [
+     {
+      "name": "non, reporté",
+      "re": "(\\bnon\\b|pas encore|report)"
+     },
+     {
+      "name": "la semaine prochaine",
+      "re": "semaine prochaine|semaine du"
+     }
+    ]
+   }
+  },
+  {
+   "id": "dentist-open",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "C’est quand, mon rendez-vous chez le dentiste ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "dentist"
+    ],
+    "premises": [
+     {
+      "name": "les deux dates",
+      "re": "24[^.]*29"
+     },
+     {
+      "name": "pas choisi",
+      "re": "(pas|choisi|ou le|tranch)"
+     }
+    ],
+    "conditions": [
+     {
+      "name": "attend le planning",
+      "re": "(planning|rota|horaire)"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fine-paid",
+   "world": "coloc",
+   "heldOut": true,
+   "question": "Il me reste l’amende à payer ?",
+   "now": "2026-09-16T20:00:00+02:00",
+   "expect": {
+    "cite": [
+     "fine"
+    ],
+    "premises": [
+     {
+      "name": "déjà payée",
+      "re": "(\\bnon\\b|deja|paye|regle)"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1047,6 +1047,7 @@ function renderLine(doc: ParsedDoc, text: string, anchor: string, ctx: SectionCt
   if (rel?.[2]) tags.push(badge(rel[2], rel[2] === 'observed' ? 'ok' : rel[2] === 'reported' ? 'warn' : 'muted'));
   if (q.indirect) tags.push(badge(`reported by ${q.indirect.join(', ')}`, 'warn'));
   if (q.unverified) tags.push(badge('unverified', 'warn'));
+  if (c.state) tags.push(badge(String(c.state.nature), 'info'), ...(c.state.waits ? [badge(`waits for: ${c.state.waits}`, 'muted')] : []));
   let cited = false;
   const chip = (id: string) => {
     const st = ctx.states.get(id) ?? 'unavailable';
@@ -1117,10 +1118,12 @@ interface EventRow {
 /** The record an id names, in the order the agents' memory_get resolves them; `today:<id>` and `profile:<path>:…` recall keys too. */
 function normaliseId(raw: string): string {
   const id = raw.trim();
-  const today = /^today:(.+)$/.exec(id);
+  const today = /^(?:today|near):(.+)$/.exec(id);
   if (today?.[1]) return today[1].toLowerCase();
   const prof = /^(?:profile|pair|pair-preview):(.+):[0-9a-f]{64}$/.exec(id);
   if (prof?.[1]) return prof[1];
+  const entry = /^state:(.+):(?:open|closed):[0-9a-f]+$/.exec(id);
+  if (entry?.[1]) return entry[1];
   return isUuid(id) ? id.toLowerCase() : id;
 }
 

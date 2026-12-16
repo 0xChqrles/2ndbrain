@@ -239,7 +239,8 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
       const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, feedback: feedback.length };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
-        payload: { kind: input.kind, target: input.target, invalidated, ...counts } });
+        // Ids, never words: a file pinned before this still cites them, and must not be shown as evidence (D-422).
+        payload: { kind: input.kind, target: input.target, invalidated, ...counts, forgotten: sc.s.events } });
       return { ok: true as const, actionId, invalidated, counts, files };
     });
   } catch (err) {

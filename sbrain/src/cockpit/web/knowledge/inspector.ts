@@ -13,6 +13,10 @@
 //
 // Another revision of the index (`rev=`, `compare=`: a commit or `candidate`, the unpublished rebuild candidate) is a
 // temporary `knowledge_files` filled from git (orch/rebuild-eval.ts withIndexAt, the rebuild comparison's own path).
+// The dated view behind the turn's `<situation>` block (gate/state.ts, D-422) is shown with it: how far each source
+// reaches, what is open or settled and by what, and the conversations read. `at=` (a day or an instant) asks for the same
+// view at an earlier moment, over what was known then; memory_search itself always reads the index as it is.
+//
 // Everything runs in one transaction that is always rolled back, so an inspection leaves nothing behind (the temporary
 // table included), whatever the code it calls does.
 
@@ -20,7 +24,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Db, TxSql } from '../../../core/db.js';
-import type { MemoryHit } from '../../../gate/memory.js';
+import { sessionScope, type MemoryHit } from '../../../gate/memory.js';
+import { moment, recordStates, situationAt, type Situation } from '../../../gate/state.js';
 import { git } from '../../../orch/knowledge.js';
 import { ownerConversationDomain } from '../../../orch/ownerturn.js';
 import { recallExplain, recalledInThread, turnRecall, type Recall, type RecallExplain, type RecallSkip }
@@ -90,6 +95,8 @@ export interface Simulation {
   recall: Recall;
   explain: RecallExplain;
   expect: ExpectResult | null;
+  /** The view at the asked moment, when one was asked. */
+  dated: Situation | null;
 }
 
 export interface RecordedTurn {
@@ -113,6 +120,8 @@ export interface InspectInput {
   rev: string | null;
   compare: string | null;
   expect: string | null;
+  /** The moment of the dated view: a local day (its end) or an ISO instant; null or absent: the turn's own clock. */
+  at?: string | null;
   zone: string;
 }
 
@@ -177,6 +186,9 @@ async function resolveIndex(deps: KnowledgeDeps, rev: string | null): Promise<In
 /** What an id of a turn refers to: a record id, or a file (`path` or `path#section`). */
 function idRef(id: string): { kind: 'record' | 'file'; ref: string } {
   if (id.startsWith('today:')) return { kind: 'record', ref: id.slice(6) };
+  if (id.startsWith('near:')) return { kind: 'record', ref: id.slice(5) };
+  const entry = /^state:(.+):(?:open|closed):[0-9a-f]+$/.exec(id);
+  if (entry?.[1]) return { kind: 'file', ref: entry[1] };
   if (id.startsWith('event:')) return { kind: 'record', ref: id.slice(6) };
   const active = /^active:\d{4}-\d{2}-\d{2}:(.+):[0-9a-f]{64}$/.exec(id);
   if (active?.[1]) return { kind: 'file', ref: active[1] };
@@ -194,7 +206,7 @@ function refersTo(id: string, target: string): boolean {
 }
 
 async function expected(db: Db, target: string, sim: { recall: Recall; explain: RecallExplain }, ctx: {
-  pack: readonly string[]; earlier: readonly string[]; domain: string }): Promise<ExpectResult> {
+  pack: readonly string[]; earlier: readonly string[]; domain: string; now: Date; dated: Situation | null }): Promise<ExpectResult> {
   const matched = sim.recall.ids.filter((id) => refersTo(id, target));
   if (matched.length > 0) return { target, state: 'recalled', reason: 'in the block of this turn', matched };
   if (ctx.pack.some((p) => refersTo(p, target))) return { target, state: 'present', reason: "already in the thread's frozen pack", matched };
@@ -203,6 +215,9 @@ async function expected(db: Db, target: string, sim: { recall: Recall; explain: 
   }
   const skipped = sim.explain.skipped.find((s) => refersTo(s.hit.id, target));
   if (skipped) return { target, state: 'skipped', reason: `skipped: ${SKIP_TEXT[skipped.reason]}`, matched };
+  const view = ctx.dated ?? sim.explain.turn?.situation;
+  const held = view?.withheld.find((w) => refersTo(w.id, target));
+  if (held) return { target, state: 'absent', reason: `the dated view withholds this entry: its evidence is ${held.reason}`, matched };
   if (!isUuid(target)) {
     const m = /^(.*)#(\d+)$/.exec(target);
     const path = m?.[1] ?? target;
@@ -219,6 +234,16 @@ async function expected(db: Db, target: string, sim: { recall: Recall; explain: 
   if (e?.erased) return { target, state: 'absent', reason: 'the record is erased: memory_search never returns erased records', matched };
   if (e && (e.domain === 'synthetic') !== synthetic) {
     return { target, state: 'absent', reason: "the record is on the other side of this session's synthetic/real split", matched };
+  }
+  if (e) {
+    const at = view?.at ?? ctx.now;
+    const stored = (await recordStates(db, { about: '', at, known: view?.known ?? null, scope: null }, [target])).get(target.toLowerCase());
+    if (stored?.state === 'later') {
+      return { target, state: 'absent', reason: 'the record happened, or reached this instance, after the moment asked about', matched };
+    }
+    if (view?.exchanges.some((x) => x.records.some((r) => r.id === target.toLowerCase()))) {
+      return { target, state: 'absent', reason: 'the dated view read the record, in a conversation around a match; the block shows only its closest messages', matched };
+    }
   }
   const [c] = await db<{ status: string; current: boolean; domain: string }[]>`
     SELECT status, upper_inf(recorded) AS current, domain FROM claims WHERE id = ${target}::uuid`;
@@ -306,14 +331,19 @@ async function inspectIn(tx: TxSql, deps: KnowledgeDeps, input: InspectInput, ma
   } else {
     domain = await ownerConversationDomain(tx);
   }
+  const when = (input.at ?? '').trim();
+  const asked = when === '' ? null : await moment(tx, when, input.zone);
+  if (when !== '' && asked === null) throw new InspectError('That is not a day (YYYY-MM-DD) or an ISO time with its offset.');
   const earlier = thread ? await recalledInThread(tx, { threadId, agentId, messageId }) : [];
   const turn = { threadId, agentId, domain, messageId, text, pack: pack.items, clock: { now, zone: input.zone } };
   const simulate = async (db: Db, index: IndexAt): Promise<Simulation> => {
     const explain = recallExplain();
     const recall = await turnRecall(db, { ...turn, explain });
+    const dated = asked === null ? null : await situationAt(db, { about: text, at: asked, known: asked, scope: sessionScope({ agentId, domain }),
+      excludeThread: threadId });
     const expect = input.expect && input.expect.trim() !== ''
-      ? await expected(db, input.expect.trim(), { recall, explain }, { pack: pack.items, earlier, domain }) : null;
-    return { index, recall, explain, expect };
+      ? await expected(db, input.expect.trim(), { recall, explain }, { pack: pack.items, earlier, domain, now, dated }) : null;
+    return { index, recall, explain, expect, dated };
   };
   const at = async (index: IndexAt | null): Promise<Simulation | null> => {
     if (index === null || text.trim() === '') return null;
@@ -354,6 +384,34 @@ function blockPre(label: string, block: string): string {
   return `<p class="meta">${esc(label)} · ${esc(tokenEstimate(block))}</p><pre class="k-ri-block">${esc(block)}</pre>`;
 }
 
+/** A dated view: what each source reached, what is open or settled, and the conversations it read. */
+export function situationView(v: Situation, shown: ReadonlySet<string>, state: State, rev: string | null, zone: string): string {
+  const when = (d: Date | null): string => d === null ? 'never' : stamp(d, zone);
+  const record = (id: string): string => a(href('/knowledge/record', { id }, state), `<span class="k-ri-id">${esc(id)}</span>`, 'data-k-item');
+  const parts = [`<p class="meta">As of ${esc(stamp(v.at, zone))}${v.known ? `, with what had been received by ${esc(stamp(v.known, zone))}` : ''}.${
+    v.subjects.length ? ` About ${v.subjects.map((x) => `${idLink(x.path, state, rev)}${x.ambiguous ? ' (several carry this name)' : ''}`).join(', ')}.` : ''}</p>`];
+  parts.push(`<h4>Source coverage</h4><ul class="k-ri-list">${v.coverage.map((c) => `<li>${badge(c.gap ? 'stops earlier' : 'reaches this date', c.gap ? 'warn' : 'ok')}${
+    esc(c.source)} <span class="meta">${esc(c.connector)} · last record ${esc(when(c.last))} · ${c.checked === null ? 'no sync report' : `synced ${esc(when(c.checked))}`}</span></li>`).join('')
+    || '<li class="meta">No source had a record yet.</li>'}</ul>`);
+  parts.push(`<h4>State (${v.entries.length})</h4>`, v.entries.length === 0 ? '<p class="meta">No journal entry about this.</p>'
+    : `<ul class="k-ri-list">${v.entries.map((e) => `<li>${badge(e.status, e.status === 'open' ? 'warn' : e.status === 'closed' ? 'ok' : 'muted')}${
+      e.mark ? badge(e.mark.nature, 'info') : ''}${idLink(e.id, state, rev)}<div class="k-ri-snip">${esc(e.text)}</div><p class="meta">${[
+      e.mark?.waits ? `waits for: ${esc(e.mark.waits)}` : '', e.closedBy ? `closed ${esc(e.closedBy.day)} by ${idLink(e.closedBy.id, state, rev)}` : '',
+      `rests on ${e.evidence.map(record).join(', ')}`, e.mark?.against?.length ? `against it: ${e.mark.against.map(record).join(', ')}` : '',
+      e.changed.length ? `edited since: ${e.changed.map(record).join(', ')}` : '', e.missing.length ? `not stored here: ${e.missing.map(esc).join(', ')}` : '',
+      e.since.length ? `later in the same conversation: ${e.since.map(record).join(', ')}` : ''].filter(Boolean).join(' · ')}</p></li>`).join('')}</ul>`);
+  if (v.withheld.length) {
+    parts.push(`<h4>Withheld (${v.withheld.length})</h4><ul class="k-ri-list">${v.withheld.map((w) => `<li>${idLink(w.id, state, rev)} <span class="k-ri-reason">its evidence is ${
+      esc(w.reason)}</span></li>`).join('')}</ul>`);
+  }
+  const why = { match: 'matches the question', cited: 'cited', later: 'later, same words', around: 'around' } as const;
+  parts.push(`<h4>Conversations read (${v.exchanges.length})</h4>`, v.exchanges.map((x) => `<details><summary>${esc(`${x.source} · ${x.title ?? x.conversation}`)} (${
+    x.records.length})</summary><ul class="k-ri-list">${x.records.map((r) => `<li>${badge(why[r.why], r.why === 'around' ? 'muted' : 'info')}${
+    shown.has(`near:${r.id}`) ? badge('in this turn', 'ok') : ''}${record(r.id)} <span class="meta">${esc(stamp(r.at, zone))} · ${esc(r.author ?? 'unknown')}${
+    r.edited ? ' · edited' : ''}</span><div class="k-ri-snip">${esc(r.text)}</div></li>`).join('')}</ul></details>`).join('') || '<p class="meta">None.</p>');
+  return parts.join('\n');
+}
+
 function simulationView(s: Simulation, x: Inspection, state: State): string {
   const rev = s.index.commit;
   const { recall, explain } = s;
@@ -379,6 +437,8 @@ function simulationView(s: Simulation, x: Inspection, state: State): string {
         idLink(t.id, state, rev)} <span class="meta">${esc(stamp(t.at, x.zone))} · ${esc(t.author ?? t.source)}</span><div class="k-ri-snip">${
         esc(t.text)}</div></li>`).join('')}</ul>`);
   }
+  if (s.dated) parts.push('<h3>The situation at the moment asked</h3>', situationView(s.dated, new Set(), state, rev, x.zone));
+  if (turn) parts.push(`<h3>The situation behind this turn</h3>`, situationView(turn.situation, new Set(turn.situationIds), state, rev, x.zone));
   parts.push(`<h3>Skipped (${explain.skipped.length})</h3>`);
   parts.push(explain.skipped.length === 0 ? '<p class="meta">memory_search returned nothing the conversation had already seen.</p>'
     : `<ul class="k-ri-list">${explain.skipped.map((k) => hitItem(k.hit, state, rev, x.zone,
@@ -418,7 +478,7 @@ ${list(added, b1, `Only in ${b1.index.label}`)}${list(removed, a1, `Only in ${a1
 <details><summary>Details at ${esc(b1.index.label)}</summary>${simulationView(b1, x, state)}</details></section>`;
 }
 
-function formView(x: { q: string; thread: string; agent: string; rev: string; compare: string; expect: string; replay: string },
+function formView(x: { q: string; thread: string; agent: string; rev: string; compare: string; expect: string; at: string; replay: string },
   threads: { id: string; agent_id: string; opened_at: Date; closed_at: Date | null; first: string | null }[],
   agents: string[], zone: string): string {
   const field = (name: string, label: string, value: string, hint: string, list = ''): string =>
@@ -431,6 +491,7 @@ ${field('thread', 'Thread', x.thread, 'empty: a fresh session', 'k-ri-threads')}
 ${field('agent', 'Agent (fresh session)', x.agent, 'default main', 'k-ri-agents')}
 ${field('rev', 'Index revision', x.rev, 'a commit, <code>candidate</code>; empty: live')}
 ${field('compare', 'Compare with', x.compare, 'a commit, <code>candidate</code> or <code>live</code>')}
+${field('at', 'Situation as of', x.at, 'a day (YYYY-MM-DD, its end) or an ISO time; empty: now')}
 ${field('expect', 'Expected', x.expect, 'an id, a path or <code>path#section</code>')}
 </div>${x.replay ? `<input type="hidden" name="replay" value="${esc(x.replay)}">` : ''}
 <datalist id="k-ri-threads">${threads.map((t) => `<option value="${esc(t.id)}">${esc(`${t.agent_id} · ${stamp(t.opened_at, zone)}${
@@ -504,7 +565,7 @@ async function recallPage(deps: KnowledgeDeps, req: KnowledgeRequest) {
   const u = req.url;
   const state = stateOf(u);
   const raw = { q: u.searchParams.get('q') ?? '', thread: param(u, 'thread'), agent: param(u, 'agent'), rev: param(u, 'rev'),
-    compare: param(u, 'compare'), expect: param(u, 'expect'), replay: param(u, 'replay') };
+    compare: param(u, 'compare'), expect: param(u, 'expect'), at: param(u, 'at'), replay: param(u, 'replay') };
   const { threads, agents } = await formData(deps);
   const form = formView(raw, threads, agents, req.timeZone);
   const intro = `<h1>Recall inspector</h1><p class="meta">What the agent would retrieve for a question: the same code as an owner
@@ -516,7 +577,7 @@ async function recallPage(deps: KnowledgeDeps, req: KnowledgeRequest) {
   let x: Inspection;
   try {
     x = await inspectRecall(deps, { q: raw.q, thread: raw.thread || null, replay: raw.replay || null, agent: raw.agent || null,
-      rev: raw.rev || null, compare: raw.compare || null, expect: raw.expect || null, zone: req.timeZone });
+      rev: raw.rev || null, compare: raw.compare || null, expect: raw.expect || null, at: raw.at || null, zone: req.timeZone });
   } catch (err) {
     if (!(err instanceof InspectError)) throw err;
     return { status: 400, body: knowledgeBody('recall', state, `${intro}${form}<p class="notice error">${esc(err.message)}</p>`) };

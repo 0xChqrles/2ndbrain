@@ -54,6 +54,25 @@ cassette key: re-record the suites **and** the replay scenarios' cassettes in th
 effort are not in the key (D-161), so a model change alone re-keys nothing: `test/models.test.ts` checks that every
 eval cassette's `usage.model` is the `qreader` primary, so moving the route without `--llm record` fails CI.
 
+## The `state` comparison (issue #105, D-425)
+
+`sbrain eval state [--arm current|candidate] [--held-out] [--case <id>]… [--json <file>] [--verbose]` asks the same questions of two
+Knowledge readers over the same synthetic records and files: `current` (D-421) and `candidate` (with the dated view,
+D-422). It is always live, on the Google plan (`SBRAIN_AGY_BIN`, `SBRAIN_AGY_HOME`), takes several minutes, stores no
+`eval_runs` row and is not part of `all`: it compares two designs, it gates nothing in CI. `test/state.test.ts` covers the
+same worlds without a model.
+
+`--held-out` runs the cases marked `heldOut` (a flat share) instead of the others. They were written after the readers'
+instructions and never used to change them. Once one is used for tuning, drop the mark and write new ones.
+
+`evals/state.json` holds the worlds (a workshop; a flat share; a choir with namesakes, aliases in three scripts, a habit, an errand
+with a precise date and repeated notes about it) and the cases. A case picks a world, a moment, an optional snapshot
+(`known`), changes (`with`, `without`, `big`, `volume`) and what a right answer rests on. A reader never sees `expect`.
+Five counts are kept apart: decisive records the last call could not read (`missed`), conditions absent from the answer,
+unsupported assertions, citation errors, and scenario branches that do not follow. Wording is checked by patterns, which
+misjudge an unusual phrasing: read the answers (`--verbose`) before believing a count. It exits 1 when the candidate does
+worse than the current reader on any count.
+
 ## The `voice` suite (D-351)
 
 `evals/voice.jsonl`: one item per reply the Writer must write (`src/cli/eval/voice.ts` validates them): `recipient`

@@ -6,7 +6,7 @@
 //   GET  /mcp   405 (no server-initiated stream)
 //
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
-// tool; D-256): `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
+// tool; D-256): `memory_search`, `memory_get` and `memory_state` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
@@ -34,12 +34,13 @@ import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type Writer
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT, sessionScope }
   from './memory.js';
+import { moment, situationAt } from './state.js';
 
 export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'memory_propose', 'action_submit', 'mission_start',
   'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
@@ -84,6 +85,12 @@ interface McpSession {
 
 export { activationOf, effectKey } from './activation.js';
 
+/** The owner's zone (owner settings, else the gate's default): what a bare date means. */
+async function ownerZone(deps: McpDeps): Promise<string> {
+  const [r] = await deps.sql<{ zone: string | null }[]>`SELECT value #>> '{}' AS zone FROM owner_settings WHERE key = 'time_zone'`;
+  return r?.zone ?? deps.gate.timeZone;
+}
+
 /** The call's own key: the agent's `idem`, else the arguments (without `idem`) in canonical form. */
 function callKey(args: Record<string, unknown>): string {
   const { idem, ...rest } = args;
@@ -102,6 +109,12 @@ const MemorySearchArgs = z.strictObject({
   limit: z.number().int().min(1).optional(),
   /** Hits to skip, for the next page. */
   offset: z.number().int().min(0).optional(),
+});
+const MemoryStateArgs = z.strictObject({
+  about: z.string().min(1),
+  /** A local date (the end of that day) or an ISO time with its offset; default now. */
+  at: z.string().min(1).optional(),
+  sources: z.array(z.string().min(1)).min(1).optional(),
 });
 const MemoryGetArgs = z.strictObject({ id: z.string().min(1) });
 /** A line for the record: any length; the gate folds newlines to spaces (D-319). */
@@ -173,6 +186,18 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'knowledge/ file section (<path>#<section>; a bare path returns the whole file as indexed at HEAD). Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemoryGetArgs),
+  },
+  {
+    name: 'memory_state',
+    description: [
+      'Where a subject stands, or stood at a date: what is settled and what is still open (entries, with what they wait',
+      'for and what closed them), the original conversations around it, oldest first (a short reply comes with what it',
+      'answers), the claims and commitments about it, and how far each source reaches (coverage; gap: true means its',
+      'record stops before that moment). Use it before you rely on a plan, a decision or a condition, and to say what was',
+      'true earlier: at takes YYYY-MM-DD (the end of that day) or an ISO time, and nothing later is returned. sources',
+      'narrows it to some source ids. An original outranks a summary of it. A commitment is a promise read in one message, dated by said: noted means nothing here settled it, so check what happened since. Silence settles nothing. Read-only.',
+    ].join(' '),
+    inputSchema: jsonSchema(MemoryStateArgs),
   },
   {
     name: 'memory_propose',
@@ -428,6 +453,15 @@ export function createMcpServer(deps: McpDeps): Server {
       const hits = await memorySearch(deps.sql, sessionScope(session), a.data.query, a.data.limit, a.data.offset);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
+    }
+    if (tool.name === 'memory_state') {
+      const a = MemoryStateArgs.safeParse(args);
+      const now = (deps.gate.now ?? (() => new Date()))();
+      const at = !a.success ? null : a.data.at === undefined ? now : await moment(deps.sql, a.data.at, await ownerZone(deps));
+      if (!a.success || at === null) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
+      const state = await situationAt(deps.sql, { about: a.data.about, at: at > now ? now : at, sources: a.data.sources ?? null, scope: sessionScope(session) });
+      outcome(true, `entries=${state.entries.length}`);
+      return rpcResult(id, toolText({ ok: true, ...state }));
     }
     if (tool.name === 'memory_propose') {
       const r = await proposeClaim(deps.sql, deps.gate, { sessionId: session.id, draft: args });

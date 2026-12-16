@@ -82,6 +82,14 @@ in the current request and additional lookup count. A source opens a section or 
 A snapshot switch or server restart clears the in-memory discussion. No messages enter the live thread,
 the knowledge repository or the outbox. [UNVERIFIED] Answer quality on the owner’s questions.
 
+**Verified readings (issue #105, D-423, D-424, D-426).** `snapshotChat` (`knowledge/ask-web.ts`) mounts the conversation with the
+dated view of its snapshot (MEMORY §8.6). Each paragraph says how it is known: nothing for a fact, else “Déduction”,
+“Hypothèse”, “Scénario” or “Non établi”, with its date when it answers for an earlier day. Code refuses a fact without a
+source, a source later than the paragraph's date and a number the last call did not show. “Ce que cette lecture a pu voir”
+opens the reading: how far each source reaches, the state read, what was withheld, and for every call the excerpts sent,
+kept, left out and cited. An expected record's id tells where it was lost: not stored, erased, later, outside, not
+retrieved, left out, dropped, summary only, partial, not cited or cited. All of it lives in process and is read-only.
+
 | View | URL | Reads | Changes |
 |---|---|---|---|
 | Overview | `/knowledge` | the index's "Now" section (MEMORY.md), `events` counted per local day and per bound author over 26 weeks, `knowledge_files` (people, projects, journal pages, document kinds with counts), record, conversation and claim counts, recent commits (`git log`) | nothing |
@@ -94,7 +102,7 @@ the knowledge repository or the outbox. [UNVERIFIED] Answer quality on the owner
 | Timeline | `/knowledge/timeline?path=&from=&to=&kind=&offset=` | cited records, journal sections (`activeJournal`), relationship entries, `git log --follow`, `claims` | nothing |
 | History | `/knowledge/history?path=&a=&b=&diff=1` | `git log --follow`, `git show`, `git diff` | nothing |
 | Candidate | `/knowledge/candidate?path=` | `<data>/rebuild/status.json`, the candidate's commit in the shared object store, `git diff` against HEAD | nothing; never publishes |
-| Recall inspector | `/knowledge/recall?q=&thread=&replay=&agent=&rev=&compare=&expect=` | `turnRecall` over `memory_search` and the index; the thread's `pack_items`, its runs' `context_manifest.recalled`; for another revision, a temporary index filled from git | nothing: one transaction, always rolled back |
+| Recall inspector | `/knowledge/recall?q=&thread=&replay=&agent=&rev=&compare=&at=&expect=` | `turnRecall` over `memory_search` and the index; the situation behind the turn, and at the day or time in `at` (coverage, state, withheld entries, conversations; D-424); the thread's `pack_items`, its runs' `context_manifest.recalled`; for another revision, a temporary index filled from git | nothing: one transaction, always rolled back |
 | Feedback | `/knowledge/feedback`, `/knowledge/feedback/item?id=` | `knowledge_feedback`, the To check sections at HEAD | nothing (a flag whose To check line is gone at HEAD shows as processed; the section's next POST records it) |
 | Flag | `/knowledge/feedback/new?kind=&target=&rev=&q=`, POST `/knowledge/feedback` | the index file that receives the line | a `knowledge_feedback` row, a line under "## To check" of MEMORY.md (or the project's PROJECT.md), an owner commit, a reindex |
 | Correct | `/knowledge/correct?path=&section=&rev=` or `?claim=<id>`, POST `/knowledge/correct` | the file at `rev`, at HEAD and in the working tree; the claim's lineage | a section: the file in the working tree, an owner commit, a reindex, an `applied` row; a claim: a superseding owner claim (`correctClaim`, channel `web`), an `applied` row. Refused with 409, nothing written, when the entry changed since the revision shown |

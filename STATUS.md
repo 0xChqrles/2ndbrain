@@ -26,6 +26,35 @@ _Last updated: 2026-12-14 (identity resolution, D-414, the web cockpit's Knowled
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
+### Dated state across memory and answers (2026-12-16, issue #105, D-422 to D-425, migration 0050)
+
+Built, not deployed. One view of where a subject stands at a date (`src/gate/state.ts`) now feeds the main agent's
+`<situation>` block, the `memory_state` tool, the Knowledge reader and the recall inspector. Sleep marks decisions,
+conditions and promises on the journal lines it already writes. `test/state.test.ts` replays the workshop and the choir
+worlds of `evals/state.json`, and `test/day.test.ts` carries a condition through two nights, its answer and an erasure.
+`sbrain eval state`, live on `gemini-4-neon`, 2026-12-16, 18 cases per reader, three runs, all scored with the final
+checks: the dated reader answers 17, 17 and 18 cases without a fault, the D-421 reader 13, 14 and 13. The answers were
+also read by hand. That reading found an error both readers made and the first checks missed (a refusal makes the
+promised call due); the third run has the instruction for it and the dated reader gets it right. The D-421 reader's steady
+failures are an earlier snapshot, which it cannot take, citing later messages for an earlier date, and that call; with
+many repeated reminders it lost the decisive message in two of the three runs. It was already right on the simple cases
+and behind oversized documents. These cases guided the instructions, so they are a development set.
+**Held out:** a third world (a flat share, 10 cases) was written with its expected answers after the instructions were
+final, run twice, and nothing was changed after it. The dated reader is right on 10 and 10, the D-421 reader on 9 and 9:
+the one it misses is the earlier snapshot. So on new ordinary questions of this size the two answer alike; what is shown to be
+gained is the earlier moment, the stated basis and the trace. Neither mentioned the contradicting hearsay every time.
+On 480,000 synthetic records the view adds under 0.1 s for distinctive words and about 2 s for two very common ones, as
+much as `memory_search` itself.
+**First real question (D-426).** On the VPS preview the owner asked for a month-by-month forecast and the first version
+failed: a year-old document held the whole frame, so nothing the reader opened arrived, and five old promises were read as
+today's state. The memory itself was right. No case here asked a broad question over a long old document. Fixed and covered
+by `test/knowledge.reader.test.ts`. The same question, rerun on the same archive, now starts from the right facts; the owner
+finds no wrong fact taken from the record and is not fully convinced by the forecast itself. After the fix, one live run
+per set: 17 of 18 by the checks, the last a correct answer the pattern misread (since corrected), and 10 of 10 held out;
+the D-421 reader 13 and 8.
+To do by hand: deploy with migration 0050 (the paired preview already runs this reader, without the migration), and look at
+the first nights' `state` marks. [UNVERIFIED] Other broad questions on the owner's archive.
+
 ### Cross-app people pass (2026-12-14, D-414, no migration)
 
 Offline rebuilds review the full roster before the retrospective. See `test/rebuild-identities.test.ts`

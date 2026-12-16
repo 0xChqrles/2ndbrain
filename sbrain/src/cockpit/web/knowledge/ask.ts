@@ -3,10 +3,24 @@ import type { Db } from '../../../core/db.js';
 import { MEMORY_SEARCH_DEFAULT } from '../../../gate/memory.js';
 import { correctionGuidance } from '../../../orch/memory-language.js';
 import { splitSections } from '../../../orch/knowledge.js';
+import { lineCitations } from './doc.js';
 
-export interface Passage { label: string; href: string; text: string; guidance?: boolean }
+export interface Passage {
+  label: string; href: string; text: string; guidance?: boolean;
+  /** The original records this rests on (D-422): two passages on one record are one observation. */
+  records?: string[];
+  /** Local date of the record, or of the latest one cited. */
+  day?: string;
+  /** The conversation a record belongs to, and whether retrieval found the record itself or its surroundings. */
+  conversation?: string;
+  found?: boolean;
+}
 export interface Exchange { question: string; answer: string }
-export interface Answer { text: string; sources: Passage[]; list?: boolean; detail?: string }
+/** How a paragraph is known (D-423). */
+export type Basis = 'fact' | 'inference' | 'assumption' | 'projection' | 'unknown';
+export interface Answer { text: string; sources: Passage[]; list?: boolean; detail?: string; basis?: Basis;
+  /** The date the paragraph holds for, when it is not the reading's own. */
+  asOf?: string }
 
 const words = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 const common = new Set(words(`qui que quoi dont quel quels quelle quelles quand comment pourquoi pour dans aux avec chez mes mon une les des
@@ -29,19 +43,21 @@ export function documentPassages(path: string, content: string): Passage[] {
     for (const line of text.split('\n')) {
       const value = line.replace(/ · evidence .+$/, '').replace(/^- /, '').trim();
       if (!value || /^(#|sbrain-)/.test(value)) continue;
+      const ids = lineCitations(line).evidence;
+      const records = ids.length ? { records: ids } : {};
       if (line.startsWith('- ') || line.includes(' · evidence ')) clarification = false;
       if (/^Précisions? (de|du) /i.test(value)) clarification = true;
       const href = url(path, section);
       if (path.startsWith('archive/owner-') || clarification) {
-        passages.push({ label, href, text: value, guidance: true });
+        passages.push({ label, href, text: value, guidance: true, ...records });
       } else if (inlineCorrection.test(value)) {
         // A synthesis can contain a clarification and independent observations in one bullet.
         // Never promote the whole paragraph to owner testimony.
         for (const { segment } of sentences.segment(value)) {
-          passages.push({ label, href, text: segment.trim(), ...(inlineCorrection.test(segment) ? { guidance: true } : {}) });
+          passages.push({ label, href, text: segment.trim(), ...records, ...(inlineCorrection.test(segment) ? { guidance: true } : {}) });
         }
       } else {
-        passages.push({ label, href, text: value });
+        passages.push({ label, href, text: value, ...records });
       }
     }
   }
@@ -122,7 +138,7 @@ export function passageIndex(files: ReadonlyMap<string, string>) {
   };
 }
 
-function recordUrl(id: string) { return '/knowledge/record?id=' + encodeURIComponent(id); }
+export function recordUrl(id: string) { return '/knowledge/record?id=' + encodeURIComponent(id); }
 
 // A last observation is a lower bound on coverage, never proof that a connector is up to date.
 export async function latestMessages(sql: Db, claudeOnly = false): Promise<Record<string, string>> {

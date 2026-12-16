@@ -61,7 +61,7 @@ export function splitSections(text: string): Section[] {
 // D-395. Only automatic prompt copies get a short citation. The originating file,
 // search index, memory_get and the forget operation retain the complete provenance.
 export function compactEvidence(body: string): string {
-  return body.replace(/ · evidence ((?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} )+[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/gim,
+  return body.replace(/ · evidence ((?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} )+[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?= · state \{|$)/gim,
     (_, raw: string) => {
       const [first, ...others] = raw.split(' ');
       return ' · evidence ' + first + ' (+' + others.length + ' in file)';

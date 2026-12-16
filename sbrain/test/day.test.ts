@@ -17,7 +17,8 @@ import { memoryGetFile, memorySearch } from '../src/gate/memory.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
-import { commitPaths } from '../src/orch/knowledge.js';
+import { commitPaths, reindex } from '../src/orch/knowledge.js';
+import { situationAt } from '../src/gate/state.js';
 import { resolvePeople } from '../src/orch/rebuild-identities.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
@@ -510,6 +511,48 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     expect(evidence).toBeTruthy();
     expect(redactNotes(dir, [evidence!])).toEqual([path]);
     expect(readFileSync(join(dir, path), 'utf8')).not.toContain('Fusilli');
+  });
+
+  it('reads a condition the same day, consolidates it overnight, and settles it only on the answer it waited for', async () => {
+    const hold = await ingest('Hold the print order until the sponsor approves the artwork.', '2026-12-07T15:00:00Z', 'print');
+    const view = (at: Date) => situationAt(db.sql, { about: 'Can we send the print order?', at, scope: null });
+    const open = (v: Awaited<ReturnType<typeof view>>) => v.entries.map((e) => [e.mark?.nature, e.status]);
+    // Before the night: no entry yet, and the original is already there.
+    const evening = await view(now);
+    expect(open(evening)).toEqual([]);
+    expect(evening.exchanges.flatMap((x) => x.records.map((r) => r.id))).toEqual([hold]);
+    const filed = new Map([['2026-12-07', [{ kind: 'summary', text: 'Posters ready.', through: null, evidence: [hold] },
+      { kind: 'situation', text: 'The print order is on hold.', through: 'open', evidence: [hold],
+        state: { nature: 'condition', subject: 'workshop', by: 'owner', waits: 'the sponsor approves the artwork' } }]]]);
+    deps.steps.agentRun = { missionWorkspace: async () => { throw new Error('unexpected mission'); },
+      run: async (i) => {
+        expect(i.prompt).toContain('Silence settles nothing');
+        for (const [d, entries] of filed) {
+          if (existsSync(join(i.cwd!, `.sbrain/sleep/${d}.jsonl`))) writeFileSync(join(i.cwd!, `.sleep-${d}.json`), JSON.stringify(entries));
+        }
+        return { text: 'Filed.', engineSessionId: null };
+      } };
+    now = new Date('2026-12-08T02:40:00Z');
+    expect(await curatorStage(deps, { root: 'root', date: '2026-12-08' })).toBe('merged');
+    expect(open(await view(now))).toContainEqual(['condition', 'open']);
+    // The next day's answer reaches the question before any consolidation, and closes the entry after it.
+    const answer = await ingest('The sponsor approves the artwork.', '2026-12-08T10:00:00Z', 'sponsor');
+    now = new Date('2026-12-08T11:00:00Z');
+    const midday = await view(now);
+    expect(open(midday)).toContainEqual(['condition', 'open']);
+    expect(midday.exchanges.flatMap((x) => x.records.map((r) => r.id))).toContain(answer);
+    filed.set('2026-12-08', [{ kind: 'summary', text: 'Sponsor answered.', through: null, evidence: [answer] },
+      { kind: 'observation', text: 'The sponsor approved the print order artwork.', through: null, evidence: [answer], closes: [hold],
+        state: { nature: 'completed', subject: 'workshop' } } as never]);
+    now = new Date('2026-12-09T02:40:00Z');
+    expect(await curatorStage(deps, { root: 'root', date: '2026-12-09' })).toBe('merged');
+    expect((await view(now)).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'closed', closedBy: { day: '2026-12-08' } });
+    expect((await view(new Date('2026-12-08T09:00:00Z'))).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'open' });
+    // The answer is erased: the line goes, and the condition is open again.
+    expect(redactNotes(dir, [answer])).toEqual(['journal/2026/2026-12-08.md']);
+    await commitPaths(dir, ['journal/2026/2026-12-08.md'], 'Forget');
+    await reindex(db.sql, dir);
+    expect((await view(now)).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'open', closedBy: null });
   });
 
   it('catches up from the scheduled night when the very first sleep is delayed', async () => {

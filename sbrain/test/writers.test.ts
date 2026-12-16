@@ -19,14 +19,15 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // The owner's draft reviews (D-353): written by the review card's taps (gate/review.ts) and the import.
   send_lessons: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
-  sources: 'gate/',
+  sources: ['gate/', 'cli/eval/'],
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
-  // Connectors (§7.2): raw rows, their files (D-128) and their own cursors.
-  raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
+  // Connectors (§7.2): raw rows, their files (D-128) and their own cursors. `cli/eval/`, here and below: the state
+  // comparison stores its synthetic worlds in its scratch database (cli/eval/state.ts, D-425).
+  raw_inbound: ['conn/', 'cli/eval/'], source_cursors: ['conn/', 'cli/eval/'], attachments: 'conn/',
   // The notifier decides and inserts (orch); the cockpit writes only the delivery fields (docs/m0-runtime.md).
   notifications: ['orch/', 'cockpit/'],
   // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.
-  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', entities: 'orch/',
+  jobs: 'orch/', events: ['orch/', 'cli/eval/'], event_stages: 'orch/', entities: ['orch/', 'cli/eval/'],
   entity_aliases: 'orch/', runs: 'orch/',
   // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32); the
   // voice eval's `judge` step agent, in its scratch database only (cli/eval/voice.ts, D-351).

@@ -50,7 +50,7 @@ describe('the absorb pass, pure parts', () => {
   it('is a memory job: its session is told of the memory files and tools, not of the tools that send (A12)', () => {
     const s = backgroundSystemAppend({ agentId: 'curator', charter: '# Curator', workdir: '/w', purpose: 'absorb' });
     expect(s).toContain('This is the absorb pass');
-    expect(s).toContain('memory_search and memory_get');
+    expect(s).toContain('memory_search, memory_get and memory_state');
     expect(s).not.toContain('message_send');
     expect(s).not.toContain('notify_owner');
     expect(BACKGROUND_TASKS).toContain('absorb');

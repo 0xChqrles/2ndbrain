@@ -89,7 +89,7 @@ describe.skipIf(!TEST_DB_URL)('the recall inspector', () => {
     expect(x.main?.recall.freshBlock).toBe(direct.freshBlock);
     expect(direct.ids.length).toBeGreaterThan(0);
     // The hits shown are the block's, in order; the page shows the block byte for byte (escaped) and labels it a simulation.
-    expect(x.main?.explain.hits.map((h) => h.id)).toEqual(direct.ids.filter((id) => !/^(?:today|active|profile|pair|pair-preview):/.test(id)));
+    expect(x.main?.explain.hits.map((h) => h.id)).toEqual(direct.ids.filter((id) => !/^(?:today|active|profile|pair|pair-preview|near|state):/.test(id)));
     const page = await get({ q: QUESTION });
     expect(page.status ?? 200).toBe(200);
     expect(page.body).toContain(`<pre class="k-ri-block">${esc(direct.block)}</pre>`);
@@ -248,11 +248,31 @@ describe.skipIf(!TEST_DB_URL)('the recall inspector', () => {
     await inspect({ thread: f.thread.id, replay: f.thread.messageIds[0]! });
     await inspect({ q: 'July release agreed', rev: f.commits.first, compare: f.commits.second, expect: f.notePath });
     await inspect({ q: 'Alex Martin vendor contact', rev: 'candidate', compare: 'live' });
+    await inspect({ q: QUESTION, at: '2026-11-01', expect: f.notePath });
     await get({ q: QUESTION, thread: f.thread.id, rev: f.commits.second, compare: 'candidate', expect: f.events.erased });
     await get({ q: QUESTION, rev: 'no-such-rev' });
     expect(await snapshot()).toBe(before);
     // The comparison's temporary table never outlives the inspection.
     const [t] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_class WHERE relname = 'knowledge_files' AND relpersistence = 't'`;
     expect(t?.n).toBe(0);
+  });
+
+  it('shows the situation behind a turn, and at an earlier moment without what came later', async () => {
+    const now = await inspect({ q: QUESTION });
+    const records = now.main!.explain.turn!.situation.exchanges.flatMap((x) => x.records);
+    expect(records.length).toBeGreaterThan(1);
+    const days = records.map((r) => r.at.getTime()).sort((a, b) => a - b);
+    const cut = new Date((days[0]! + days.at(-1)!) / 2);
+    const late = records.find((r) => r.at > cut && r.type === 'event')!;
+    const then = await inspect({ q: QUESTION, at: cut.toISOString(), expect: late.id });
+    expect(then.main!.dated!.at).toEqual(cut);
+    const dated = then.main!.dated!.exchanges.flatMap((x) => x.records);
+    expect(dated.length).toBeGreaterThan(0);
+    expect(dated.every((r) => r.at <= cut)).toBe(true);
+    // The turn itself is the same: only the dated view goes back.
+    expect(then.main!.recall.ids).toEqual(now.main!.recall.ids);
+    const page = await get({ q: QUESTION, at: cut.toISOString() });
+    for (const part of ['The situation at the moment asked', 'The situation behind this turn', 'Source coverage']) expect(page.body).toContain(part);
+    await expect(inspect({ q: QUESTION, at: 'last week' })).rejects.toThrow('not a day');
   });
 });

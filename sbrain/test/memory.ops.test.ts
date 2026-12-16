@@ -334,7 +334,12 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         mkdirSync(join(k1, 'notes'), { recursive: true });
         writeFileSync(join(k1, 'notes/2026-12-01-thread.md'), '# A thread\n\n## Decided\n\nThe cache stays out of v1.\n');
         const journal = 'journal/2026/2026-12-01.md';
-        const entry = '# 2026-12-01\n\n## observation through archive\n- Archived lunch · evidence 00000000-0000-4000-8000-000000000001\n';
+        // The entry's original, its edit, and the conversation's next message, which nothing cites.
+        const [lunch] = await db.sql<{ id: string }[]>`INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at,
+            thread_key, text, content_hash, origin) VALUES ('sim', 'synthetic', 'in', 'k:lunch', 1, now(), 'sim:runtime:lunch', 'Lunch at noon', '\\x01', 'external'),
+            ('sim', 'synthetic', 'in', 'k:lunch', 2, now(), 'sim:runtime:lunch', 'Lunch at one', '\\x02', 'external'),
+            ('sim', 'synthetic', 'in', 'k:uncited', 1, now(), 'sim:runtime:lunch', 'Uncited message', '\\x03', 'external') RETURNING id::text`;
+        const entry = `# 2026-12-01\n\n## observation through archive\n- Archived lunch · evidence ${lunch!.id}\n`;
         mkdirSync(join(k1, 'journal/2026'), { recursive: true });
         writeFileSync(join(k1, journal), entry);
         expect(await commitPaths(k1, ['notes/2026-12-01-thread.md', journal], 'note and journal')).not.toBeNull();
@@ -359,6 +364,8 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(h1.counts['thread']).toBe(all?.t);
         expect(text1).toContain('Slowly: the p99 is still 40ms.');
         expect(text1).not.toContain('another frozen pack');
+        for (const text of ['Lunch at noon', 'Lunch at one']) expect(text1).toContain(text);
+        expect(text1).not.toContain('Uncited message');
 
         // Into an empty instance: no repository at all.
         const k2 = join(root, 'k2');

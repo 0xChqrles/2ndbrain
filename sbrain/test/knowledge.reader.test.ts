@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildPeopleDirectory } from '../src/cockpit/web/knowledge/people-directory.js';
+import type { Passage } from '../src/cockpit/web/knowledge/ask.js';
+import type { Evidence } from '../src/cockpit/web/knowledge/evidence.js';
 import { memoryReader } from '../src/cockpit/web/knowledge/memory-reader.js';
 import { wireSize, type ArchiveCall } from '../src/orch/archive-input.js';
 import { previewChat } from '../src/cockpit/web/knowledge/ask-web.js';
@@ -96,5 +98,40 @@ describe('memory reader', () => {
     };
     expect((await read(step, options))[0]?.text).toBe('Unknown');
     await expect(read(call({ ...empty, messages: ['archive'] }), options)).rejects.toThrow('lookup unavailable');
+  });
+
+  // Issue #105, the first real question: an old plan in 24 parts held every place, so nothing the reader opened arrived,
+  // and a promise whose condition had long been met was read as today's state.
+  it('keeps room for the current situation and for each lookup when an old document matches a broad question', async () => {
+    const long = Array.from({ length: 24 }, (_, i): Passage => ({ label: `bear · partie ${i + 1}/24`, href: '/knowledge/record?id=plan',
+      text: `${i === 6 ? 'An evolving year of work. ' : ''}${'Opening a pottery studio. '.repeat(150)}${i}`, conversation: 'bear plan', found: true, day: '2025-01-01', records: ['plan'] }));
+    const recent: Passage = { label: 'chat', href: '/knowledge/record?id=now', text: 'Signed this morning!', conversation: 'chat a', found: true, day: '2026-01-01', records: ['now'] };
+    const promise: Passage = { label: 'Promesse relevée dans un message du 2025-11-01 · suite inconnue', href: '/knowledge/record?id=if', text: 'Tell B if the new job goes through.', records: ['if'], day: '2025-11-01' };
+    const evidence = { at: '2026-01-02 09:00', snapshot: null, zone: 'Europe/Paris', screen: async (p: readonly Passage[]) => [...p], states: async () => new Map(),
+      view: async (about: string) => ({ about, state: [], promises: [promise], records: [...long, recent],
+        situation: { about, at: new Date(), known: null, subjects: [], entries: [], withheld: [], exchanges: [], claims: [], commitments: [], coverage: [] } }) } as Evidence;
+    const own = new Map([...files, ['MEMORY.md', '# Working memory\n## Now\n- Started the new job on 1 December, fully remote.'],
+      ['projects/job.md', '# Job\n## Essentials\n' + Array.from({ length: 40 }, (_, i) => `- Fact ${i}: ${'detail '.repeat(60)}`).join('\n')]]);
+    const seen: { excerpts: [number, string, string][]; delivered: [string, number, number][] }[] = [];
+    const steps = [{ read: [{ file: 6, terms: 'fact' }] }, { search: ['soup'] }];
+    const read = memoryReader(own, []);
+    await read((page) => {
+      seen.push(page.input as never);
+      expect(wireSize(page.input)).toBeLessThanOrEqual(160_000);
+      const excerpts = (page.input as { excerpts: [number, string, string][] }).excerpts;
+      const step = steps.shift();
+      return call({ ...empty, ...(step ?? { paragraphs: [{ text: 'Started', detail: '', sources: [excerpts.find((x) => x[2].startsWith('Started'))![0]], basis: 'fact', asOf: '' }] }) })(page);
+    }, { ...options, question: 'How will my work evolve this year?', evidence });
+    expect(seen).toHaveLength(3);
+    for (const x of seen) {
+      expect(x.excerpts[0]![1]).toMatch(/^Situation actuelle/);
+      expect(x.excerpts.map((e) => e[2])).toContain('Signed this morning!');
+    }
+    // The newest conversation first, then the closest part of the long one.
+    const order = seen[0]!.excerpts.map((e) => e[2]);
+    expect(order.indexOf('Signed this morning!')).toBeLessThan(order.findIndex((t) => t.includes('pottery')));
+    expect(order.find((t) => t.includes('pottery'))).toContain('An evolving year');
+    expect(seen[1]!.delivered[0]![1]).toBeGreaterThan(20);
+    expect(seen[2]!.excerpts.map((e) => e[2])).toContain('B made soup.');
   });
 });

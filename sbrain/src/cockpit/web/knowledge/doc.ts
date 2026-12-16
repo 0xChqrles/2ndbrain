@@ -4,6 +4,7 @@
 // from its path, its markers, and the citations on each line. A section it does not recognise is kept as written, and
 // the raw document is always available beside the richer view.
 
+import type { StateMark } from '../../../gate/state.js';
 import { profileIds } from '../../../harness/knowledge.js';
 import { JOURNAL } from '../../../orch/day.js';
 import { splitSections, type Section } from '../../../orch/knowledge.js';
@@ -51,6 +52,7 @@ export function docProject(path: string): string | null {
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const UUID_RE = new RegExp(`^${UUID}$`, 'i');
 const EVIDENCE_RE = new RegExp(` · evidence ((?:${UUID})(?: ${UUID})*)(?: \\(\\+\\d+ in file\\))?`, 'gi');
+const STATE_RE = / · state (\{.*\})$/;
 const CLOSES_RE = new RegExp(` · closes ((?:${UUID})(?: ${UUID})*)`, 'gi');
 
 export const isUuid = (s: string): boolean => UUID_RE.test(s);
@@ -96,9 +98,20 @@ export interface LineCitation {
   closes: string[];
   /** The line was written with a compact citation (`(+N in file)`, D-395): more ids exist in the source file. */
   compact: boolean;
+  /** A journal line's state mark (D-422, gate/state.ts): what kind of statement it is and what it waits for. */
+  state?: StateMark;
 }
 
 export function lineCitations(line: string): LineCitation {
+  let state: StateMark | undefined;
+  line = line.replace(STATE_RE, (whole, json: string) => {
+    try {
+      state = JSON.parse(json) as StateMark;
+      return '';
+    } catch {
+      return whole;
+    }
+  });
   const evidence: string[] = [];
   const closes: string[] = [];
   let compact = false;
@@ -111,7 +124,7 @@ export function lineCitations(line: string): LineCitation {
     closes.push(...ids.toLowerCase().split(' '));
     return '';
   });
-  return { text: text.replace(/\s+$/, ''), evidence, closes, compact };
+  return { text: text.replace(/\s+$/, ''), evidence, closes, compact, ...(state ? { state } : {}) };
 }
 
 /** Every distinct evidence id cited in a text, in order of first appearance. */

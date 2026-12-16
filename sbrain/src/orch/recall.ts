@@ -13,6 +13,7 @@ import { profileAliases, profileSpellings } from '../harness/knowledge.js';
 import { compactEvidence } from './knowledge.js';
 import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
+import { situationAt, type Situation, type StateRecord } from '../gate/state.js';
 import { MEMORY_SEARCH_DEFAULT, memoryGetFile, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
 
 /** Hits shown per turn: memory_search's default (a tuning default; the agent asks memory_search for more). */
@@ -46,6 +47,9 @@ export interface TurnExplain {
   profiles: { path: string; id: string; text: string; shown: boolean }[];
   today: { id: string; key: string; at: Date; source: string; author: string | null; text: string; shown: boolean }[];
   journal: { id: string; key: string; text: string; shown: boolean }[];
+  /** The dated view behind the `<situation>` block (D-422), and which of its ids this turn shows. */
+  situation: Situation;
+  situationIds: string[];
 }
 
 /** An observer of recallFor / turnRecall (the recall inspector): filled in place, never read by them. */
@@ -195,6 +199,51 @@ async function namedPairs(sql: Db, paths: string[]) {
   });
 }
 
+/** Records read on each side of a match: the question a reply answers, the reply a question got. */
+const BESIDE = 2;
+/** A record longer than this is cut in the block, and says so (memory_get reads it whole). */
+const RECORD_CHARS = 1_200;
+
+/**
+ * The dated view as a block (D-422): what is open or settled, then the conversations around what retrieval found, in
+ * order. Only what this conversation has not seen; nothing new, no block. `given`: the records the turn's other blocks
+ * already show whole.
+ */
+export function situationBlock(s: Situation, zone: string, seen: ReadonlySet<string>, given: ReadonlySet<string> = new Set())
+  : { block: string; ids: string[] } {
+  const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' });
+  const ids: string[] = [];
+  const state = s.entries.flatMap((e) => {
+    const id = `state:${e.id}:${e.status}:${sha256(e.text).toString('hex').slice(0, 16)}`;
+    if (e.status === 'recorded' || seen.has(id)) return [];
+    ids.push(id);
+    return [`- [file ${e.id}] ${e.day} · ${[e.mark?.nature ?? e.kind, e.status === 'closed' ? `closed ${e.closedBy!.day} by ${e.closedBy!.id}` : 'open',
+      e.mark?.by ? `by ${e.mark.by}` : '', e.mark?.waits ? `waits for: ${e.mark.waits}` : '', e.mark?.against?.length ? 'contradicted, see below' : '',
+      e.changed.length ? 'its original was edited since' : '', e.missing.length ? 'its original is not stored here' : '',
+      e.since.length ? `${e.since.length} later record(s) in its conversation` : ''].filter(Boolean).join(' · ')}: ${oneLine(e.text)}`];
+  });
+  const talks = s.exchanges.flatMap((x) => {
+    const near = new Set<StateRecord>();
+    x.records.forEach((r, i) => { if (r.why !== 'around') for (const n of x.records.slice(Math.max(0, i - BESIDE), i + BESIDE + 1)) near.add(n); });
+    const fresh = [...near].filter((r) => !['', 'near:', 'today:'].some((p) => seen.has(p + r.id)) && !given.has(r.id));
+    if (!fresh.length) return [];
+    ids.push(...[...near].map((r) => `near:${r.id}`).filter((id) => !seen.has(id)));
+    return [`${x.source} · ${x.title ?? x.conversation}`, ...x.records.filter((r) => near.has(r)).map((r) => {
+      const text = oneLine(r.text);
+      const who = [r.author ?? 'unknown', r.profile ? `(${r.profile})` : '', r.edited ? '(edited)' : ''].filter(Boolean).join(' ');
+      return `- [${r.type} ${r.id}] ${clock.format(r.at)} ${who}: ${text.length > RECORD_CHARS
+        ? `${text.slice(0, RECORD_CHARS)} [… ${text.length - RECORD_CHARS} more characters: memory_get]` : text}`;
+    })];
+  });
+  if (!state.length && !talks.length) return { block: '', ids: [] };
+  const behind = s.coverage.filter((c) => c.gap && (c.checked !== null || s.exchanges.some((x) => x.source === c.source)));
+  return { ids, block: [`<situation as_of="${clock.format(s.at)}" zone="${zone}">`,
+    'Where this stands in the dated record. An original outranks any summary of it; silence settles nothing.',
+    ...state, ...talks,
+    ...(behind.length ? [`Sources that stop earlier: ${behind.map((c) => `${c.source} (${c.through ? clock.format(c.through) : 'never'})`).join(', ')}.`] : []),
+    '</situation>'].join('\n') };
+}
+
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
   pack: readonly string[]; clock?: { now: Date; zone: string }; explain?: RecallExplain }): Promise<Recall> {
@@ -222,6 +271,12 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
   const earlier = i.explain ? [...seen] : [];
   const hits = await recallFor(sql, { ...scope, seen,
     pack: [...i.pack, ...profiles.map((p) => p.path), ...events.map((x) => x.id), ...journal.map((x) => x.id)] });
+  // The conversations around what was found, and what is open or settled about it, as of now.
+  const view = await situationAt(sql, { about: i.text, at: now, scope: sessionScope(i), excludeThread: i.threadId,
+    seeds: hits.ids });
+  const given = new Set(events.map((x) => x.id));
+  const situation = situationBlock(view, zone, seen, given);
+  const freshSituation = situationBlock(view, zone, new Set(), given);
   if (i.explain) {
     // recallFor saw one pack: name the part of it each skipped hit was in (the frozen pack's own items first).
     const frozen = new Set(i.pack);
@@ -235,13 +290,14 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
       profiles: profiles.map((p) => ({ ...p, shown: newlyNamed.includes(p) })),
       today: events.map((x) => ({ id: x.id, key: `today:${x.id}`, at: x.at, source: x.source, author: x.author, text: x.text,
         shown: fresh.includes(x) })),
-      journal: journal.map((j) => ({ id: j.id, key: key(j), text: j.text, shown: updates.includes(j) })) };
+      journal: journal.map((j) => ({ id: j.id, key: key(j), text: j.text, shown: updates.includes(j) })),
+      situation: view, situationIds: situation.ids };
   }
-  const block = (rows: typeof events, entries: typeof journal, people: typeof profiles) => [
+  const block = (rows: typeof events, entries: typeof journal, people: typeof profiles, state: string) => [
     people.length ? ['<profiles>', ...people.map((p) => p.text), '</profiles>'].join('\n') : '',
     entries.length ? ['<journal>', ...entries.map((j) => `[${j.id}] ${j.text}`), '</journal>'].join('\n') : '',
-    experienceBlock(rows, zone), hits.block,
+    experienceBlock(rows, zone), hits.block, state,
   ].filter(Boolean).join('\n\n');
-  return { block: block(fresh, updates, newlyNamed), freshBlock: block(events, journal, profiles),
-    ids: [...hits.ids, ...newlyNamed.map((p) => p.id), ...fresh.map((x) => `today:${x.id}`), ...updates.map(key)] };
+  return { block: block(fresh, updates, newlyNamed, situation.block), freshBlock: block(events, journal, profiles, freshSituation.block),
+    ids: [...hits.ids, ...newlyNamed.map((p) => p.id), ...fresh.map((x) => `today:${x.id}`), ...updates.map(key), ...situation.ids] };
 }

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
+import { NATURES, type StateMark } from '../gate/state.js';
 import { experiences, JOURNAL, shiftDay, type Experience } from './day.js';
 import { gitOrThrow, readBlobs } from './knowledge.js';
 
@@ -23,7 +24,24 @@ const entry = z.object({
   through: z.union([z.iso.date(), z.literal('open')]).nullable(),
   evidence: z.array(z.uuid()).min(1),
   closes: z.array(z.uuid()).default([]),
+  /** D-422: what kind of statement this is, for the dated view (gate/state.ts). */
+  state: z.object({
+    nature: z.enum(NATURES),
+    subject: z.string().trim().min(1),
+    by: z.string().trim().min(1).nullish(),
+    about: z.string().trim().min(1).nullish(),
+    waits: z.string().trim().min(1).nullish(),
+    against: z.array(z.uuid()).default([]),
+  }).nullish(),
 });
+
+/** On the cited line itself: forget redacts by line, so the mark goes with the text it qualifies. */
+function stateSuffix(s: z.infer<typeof entry>['state']): string {
+  if (!s) return '';
+  const mark: StateMark = { nature: s.nature, subject: s.subject, ...(s.by ? { by: s.by } : {}), ...(s.about ? { about: s.about } : {}),
+    ...(s.waits ? { waits: s.waits } : {}), ...(s.against.length ? { against: s.against } : {}) };
+  return ` · state ${JSON.stringify(mark)}`;
+}
 
 /** Start with yesterday. After that, also catch up missed nights and revisit late arrivals.
  * Only changed days enter a model session. Local midnight can be 23 or 25 hours apart. */
@@ -35,6 +53,8 @@ export async function pendingSleep(sql: Db, dir: string, rev: string, night: str
     .toString().split('\0').filter((p) => JOURNAL.test(p)).sort();
   const last = paths.at(-1);
   const since = last ? JOURNAL.exec(last)?.[1] ?? yesterday : yesterday;
+  // Forget redacted a page's lines: what else that day held is read again without the erased records (D-422).
+  const redacted = [...await readBlobs(dir, rev, paths)].flatMap(([p, body]) => /^(?:- )?\[forgotten\]$/m.test(body) ? [JOURNAL.exec(p)![1]!] : []);
   const dates = await sql<{ day: string }[]>`
     SELECT DISTINCT to_char(d, 'YYYY-MM-DD') AS day FROM (
       SELECT (e.occurred_at AT TIME ZONE ${zone})::date d FROM events e
@@ -46,6 +66,7 @@ export async function pendingSleep(sql: Db, dir: string, rev: string, night: str
         AND (r.result->>'next' <> 'absorb' OR s.connector='bear')
       UNION ALL SELECT (at AT TIME ZONE ${zone})::date FROM messages
         WHERE at >= (${since}::date::timestamp AT TIME ZONE ${zone})
+      UNION ALL SELECT d::date FROM unnest(${redacted}::text[]) AS d
     ) candidates WHERE d < ${night}::date ORDER BY day`;
   const prior = await readBlobs(dir, rev, dates.map(({ day }) => journal(day)));
   const days: SleepDay[] = [];
@@ -71,6 +92,14 @@ export function sleepPrompt(days: readonly SleepDay[]): string {
     'through (inclusive local YYYY-MM-DD, null for immediate archive, or "open" for an unresolved situation),',
     'and optional closes (first evidence ids of prior situations). Give each situation its own first evidence id.',
     'Keep summaries useful tomorrow. Give transient details their own dates. Keep unresolved obligations in standing memory.',
+    'Record a decision, a promise or an open point as its own entry with state: {nature, subject, by, about, waits, against}.',
+    'nature: request, preference, decision, completed (it happened), report (someone else says so), inference, question,',
+    'condition, alternative or followup (a promise to come back). subject: the profile, project or topic path when there is',
+    'one, else a short stable title. by: who said or did it. about: who it concerns, if someone else. waits: what would',
+    'settle, lift or trigger it, in full. against: evidence that says otherwise, when the conflict is not resolved.',
+    'An invitation is a request until it is answered. Agreeing to attend is a decision, not attendance. A condition and the',
+    'promise attached to it are two entries. Silence settles nothing: only a record that answers an entry closes it. A reply',
+    'that changes a plan closes the earlier entry, also when the reply is short and the earlier entry was repeated often.',
     'Check recurring patterns across days. Label inferences [unverified] and distinguish them from observed facts.',
     'File relevant reports about someone under that person. Preserve who reported it, the date and uncertainty.',
     'Promote durable facts with evidence into the relevant person, project, topic or owner file. Leave incidental details in the journal.',
@@ -100,7 +129,7 @@ export function renderJournal({ day, rows, hash }: SleepDay, reportData: unknown
     const text = e.text.replace(/\s+/g, ' ');
     lines.push('', `## ${e.kind} through ${through ?? 'archive'}`,
       `- ${e.kind === 'pattern' ? '[unverified] ' : ''}${text} · evidence ${e.evidence.join(' ')}`
-        + (e.closes.length ? ` · closes ${e.closes.join(' ')}` : ''));
+        + (e.closes.length ? ` · closes ${e.closes.join(' ')}` : '') + stateSuffix(e.state));
   }
   return lines.join('\n') + '\n';
 }

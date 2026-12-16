@@ -492,6 +492,13 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   archived or deleted note means; no commitment, ask or STYLE.md comes from notes. The memory files are where the
   notes' content lives for the agents; every version also stays an event, searchable by `memory_search`.
 
+- **What an entry is (issue #105, D-422).** A journal entry can say what kind of fact it holds, at the end of its line:
+  `- text · evidence <ids> · closes <ids> · state {"nature": …, "subject", "by", "about", "waits", "against"}`. Natures:
+  request, preference, decision, completed, report, inference, question, condition, alternative, followup. `waits` is
+  what would settle, lift or trigger it; `against` cites evidence of an unresolved conflict. Sleep writes it, code
+  checks and files it (`orch/sleep.ts`), entries without it read as before, and forget still redacts the whole line. A
+  night after a redaction files that day again. [UNVERIFIED] How consistently the curator marks real days.
+
 ### 8.6 Retrieval
 
 **v2 target (D-245):** one `memory_search` MCP tool for every agent over `claims ∪ events ∪ doc_chunks ∪ messages`:
@@ -551,6 +558,27 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   recall state, threads, runs, jobs, claims' `use_count` and the live index are unchanged. An expected item that did
   not appear is explained only by what the path or the stored rows say; otherwise the page says the path gives no
   reason.
+
+- **As built (issue #105, D-422): the dated view.** `situationAt` (`src/gate/state.ts`) answers "where does this stand,
+  and where did it stand on that day" for the main agent, the `memory_state` tool and the Knowledge reader. It is
+  computed on every read from `events`, `messages`, `knowledge_files`, `claims` and `commitments`; nothing derived is
+  stored, so a late import, an edit, a correction, an identity merge or an erasure counts at the next read and old
+  journals need no rebuild.
+  1. **Two clocks.** `at` is the moment asked about, `known` the snapshot: what had been received by then (the raw
+     row's `received_at`, else the time in the event's UUIDv7). A message that arrived late is absent from an earlier
+     snapshot and present in today's view of the same day.
+  2. **Conversations, not hits.** Word stems are weighted by rarity. Each match brings its neighbours in the
+     conversation, so a "yes" that shares no word with the question comes with what it answers. Records after a match
+     that reuse its rarer words are followed too (`later`): the refusal of an artwork is found from the message that
+     waited for it.
+  3. **State.** Journal entries read as open, closed or recorded. Only a later entry whose `closes` names it settles an
+     open one; time and silence never do. An entry resting on a later, erased or out-of-scope record is withheld.
+  4. **Coverage.** For each source: its last record, its connector's last sign of life, and whether that reaches the
+     moment asked. An import has no sign of life, so its last record is all that is claimed [ASSUMPTION].
+  Subjects are profile, project and topic titles and aliases; people sharing a name stay apart by their bound account.
+  On an owner turn the view becomes a `<situation>` block (`situationBlock`, `orch/recall.ts`) after `<recalled>`,
+  holding only what the conversation has not seen; its ids join `context_manifest.recalled` as `near:<record>` and
+  `state:<entry>:<status>:<hash>`. [UNVERIFIED] Recall of the decisive exchange on the owner's own archive.
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
 
@@ -690,7 +718,12 @@ knowledge-repo rewrite are superseded.
   an id in the scope become `[forgotten]`. The table is not exported: the flags' words and the section corrections
   travel in the knowledge bundle and a claim correction is an exported claim [ASSUMPTION: the row is routing
   bookkeeping, like a thread's pack].
-- **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
+- **Evidence of the files travels with them (D-425).** `sbrain export --out` also writes the events the knowledge
+  files cite at the exported commit, with every version of each, so a dated entry can still be checked after an import.
+  Messages nothing cites stay behind, as before. `memory.forget` audit rows list the ids they removed, never words: a
+  file pinned before the erasure that still cites one is withheld as erased.
+- **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/state.test.ts` and `test/day.test.ts`
+  cover the dated view before and after sleep, a correction, an erasure and an import. `test/forget.test.ts` covers erasure:
   after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
   jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).
 

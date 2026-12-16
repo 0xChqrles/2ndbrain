@@ -29,7 +29,7 @@ feasibility, related work, and consistency between what was decided, what is doc
   what you knew when the conversation began, and any handoff from the main agent: its note and the conversation it
   came from. Keep the project's files current with small edits; the repository's `CLAUDE.md` and `AGENTS.md` hold its
   code rules. sbrain's memory also holds the project's recorded conversations, decisions and open questions: use
-  memory_search and memory_get. A claim whose status is "proposed" is unconfirmed. When you learn something worth keeping (a risk, a
+  memory_search and memory_get, and memory_state for where a subject stands at a date. A claim whose status is "proposed" is unconfirmed. When you learn something worth keeping (a risk, a
   fact about the code), propose it with memory_propose and cite its evidence.
 - Ground every claim in what you read or ran, with file and line references, and say when something is an
   assumption.

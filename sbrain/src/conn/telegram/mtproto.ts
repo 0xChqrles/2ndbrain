@@ -67,6 +67,34 @@ type CallParams = Parameters<TelegramClient['call']>[1];
 
 type Entities = Map<string, { chat: TgChat; bot: boolean; phone?: string }>;
 
+/**
+ * The input peer a full (not `min`) User, Chat or Channel gives, keyed by its marked id; null for a min entity or one
+ * without an access hash. Telegram sends a user or channel as `min` (its access hash only good for its photo) when
+ * it appears in another chat: a group's member, a forward's origin.
+ */
+function inputPeerOf(e: unknown): [string, tl.TypeInputPeer] | null {
+  const o = e as { _?: unknown; id?: unknown; min?: unknown; accessHash?: unknown };
+  if (typeof o?.id !== 'number') return null;
+  if (o._ === 'chat' || o._ === 'chatForbidden') return [`-${o.id}`, { _: 'inputPeerChat', chatId: o.id }];
+  if (o.min === true || !Long.isLong(o.accessHash)) return null;
+  if (o._ === 'user') return [String(o.id), { _: 'inputPeerUser', userId: o.id, accessHash: o.accessHash }];
+  if (o._ === 'channel' || o._ === 'channelForbidden') {
+    return [`-100${o.id}`, { _: 'inputPeerChannel', channelId: o.id, accessHash: o.accessHash }];
+  }
+  return null;
+}
+
+/**
+ * Each chat's full input peer, per client: the connector's api (dialogs, history, difference, live) fills it and the
+ * gate's sending surface (mtcuteTelegramSend) reads it, since account.ts leases them one shared client (D-430).
+ */
+const INPUT_PEERS = new WeakMap<TelegramClient, Map<string, tl.TypeInputPeer>>();
+function inputPeers(client: TelegramClient): Map<string, tl.TypeInputPeer> {
+  const m = INPUT_PEERS.get(client) ?? new Map<string, tl.TypeInputPeer>();
+  INPUT_PEERS.set(client, m);
+  return m;
+}
+
 function entitiesOf(...lists: Iterable<unknown>[]): Entities {
   const map: Entities = new Map();
   for (const list of lists) {
@@ -109,6 +137,21 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
   const remember = (m: Entities): Entities => {
     for (const [k, v] of m) known.set(k, v);
     return m;
+  };
+  // Each chat's full input peer, from the entities of every call result (dialogs first), so history never goes
+  // through mtcute's peer storage. That storage (MemoryStorage, 0.32) overwrites a full user or channel with the
+  // `min` form the next result carries (a group's member list, a forward's origin), and resolving it afterwards
+  // fails (MtPeerNotFoundError, or a 400 on the min access hash): one chat's history page could break every later
+  // chat that shares a person or a forward source with it (D-430). A min entity never replaces a full one here. The
+  // map is the client's, shared with the sending surface.
+  const inputs = inputPeers(client);
+  const rememberInputs = (...lists: Iterable<unknown>[]): void => {
+    for (const list of lists) {
+      for (const e of list) {
+        const hit = inputPeerOf(e);
+        if (hit) inputs.set(hit[0], hit[1]);
+      }
+    }
   };
 
   const chatFor = (peer: Peer, ents: Entities): TgChat => {
@@ -168,6 +211,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
       if (r._ === 'updates.differenceEmpty') return { items: [], state: { ...st, date: r.date }, final: true };
       if (r._ === 'updates.differenceTooLong') return { items: [], state: { ...st, pts: r.pts }, final: true };
       const ents = remember(entitiesOf(r.users, r.chats));
+      rememberInputs(r.users, r.chats);
       const msgs = [...r.newMessages, ...r.otherUpdates.map(messageOf).filter((m) => m !== null)];
       const s = r._ === 'updates.differenceSlice' ? r.intermediateState : r.state;
       return { items: toItems(msgs, ents), state: { pts: s.pts, qts: s.qts, date: s.date }, final: r._ === 'updates.difference' };
@@ -181,6 +225,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
         const r = await client.call({ _: 'messages.getDialogs', offsetDate, offsetId, offsetPeer, limit: 100, hash: Long.ZERO }, opts.call);
         if (r._ === 'messages.dialogsNotModified') break;
         const ents = remember(entitiesOf(r.users, r.chats));
+        rememberInputs(r.users, r.chats);
         let last: { key: string; top: number } | null = null;
         for (const d of r.dialogs) {
           if (d._ !== 'dialog') continue;
@@ -191,11 +236,11 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
           last = { key, top: d.topMessage };
         }
         if (r._ === 'messages.dialogs' || r.dialogs.length < 100 || last === null) break;
-        const lastKey = last.key;
+        const lastKey: string = last.key;
         const top = r.messages.find((m) => m.id === last.top && m._ !== 'messageEmpty' && keyOf(m.peerId) === lastKey);
         if (!top || top._ === 'messageEmpty') break;
         try {
-          offsetPeer = await client.resolvePeer(Number(lastKey)); // cached from this page's chats and users
+          offsetPeer = inputs.get(lastKey) ?? await client.resolvePeer(Number(lastKey)); // from this page's chats and users
         } catch {
           break;
         }
@@ -206,10 +251,12 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
     },
 
     async history(peer, { minId, offsetId, limit }) {
-      const input = await client.resolvePeer(Number(peer)); // MtPeerNotFoundError for a chat never seen
+      // A chat the dialogs listed has its input peer; anything else goes through mtcute (MtPeerNotFoundError if unseen).
+      const input = inputs.get(peer) ?? await client.resolvePeer(Number(peer));
       const r = await client.call({ _: 'messages.getHistory', peer: input, offsetId, offsetDate: 0, addOffset: 0, limit, maxId: 0,
         minId, hash: Long.ZERO });
       if (r._ === 'messages.messagesNotModified') return [];
+      rememberInputs(r.users, r.chats);
       return toItems(r.messages, remember(entitiesOf(r.users, r.chats)));
     },
 
@@ -232,6 +279,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
         raw: ({ update, peers }: RawUpdateInfo) => {
           const msg = messageOf(update);
           if (msg === null) return;
+          rememberInputs(peers.users.values(), peers.chats.values());
           const items = toItems([msg], remember(entitiesOf(peers.users.values(), peers.chats.values())));
           if (items.length > 0) h.items(items);
         },
@@ -330,12 +378,18 @@ function topicOf(m: tl.RawMessage): number | null {
 }
 
 /**
- * The owner account's sending surface over the shared client. A chat this process has not seen yet (mtcute keeps its
- * peers in memory, D-269) is looked up once with a dialogs sweep before giving up.
+ * The owner account's sending surface over the shared client. A chat's input peer comes from the client's map of full
+ * input peers first (the connector's results fill it): after a history sweep, mtcute's own storage can hold a person
+ * in the `min` form a group's member list carries, and resolvePeer would then hand the send a min access hash, which
+ * Telegram refuses (PEER_ID_INVALID, D-430). Else mtcute's storage; a chat this process has not seen yet (mtcute keeps
+ * its peers in memory, D-269) is looked up once with a dialogs sweep, which fills the map, before giving up.
  */
 export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
+  const inputs = inputPeers(client);
   let swept: Promise<void> | null = null;
   const lookup = async (peer: string): Promise<tl.TypeInputPeer> => {
+    const known = inputs.get(peer);
+    if (known) return known;
     try {
       return await client.resolvePeer(Number(peer));
     } catch {
@@ -343,7 +397,7 @@ export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
         swept = null; // a failed sweep is tried again next time
       });
       await swept;
-      return client.resolvePeer(Number(peer));
+      return inputs.get(peer) ?? client.resolvePeer(Number(peer));
     }
   };
   // Bounded as a whole: resolvePeer's own lookups run on mtcute's defaults (unbounded internal-error retries).

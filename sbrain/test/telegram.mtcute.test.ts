@@ -16,7 +16,7 @@ import { leaseTelegramAccount, type TelegramAccountDeps } from '../src/conn/tele
 import type { TgItem } from '../src/conn/telegram/api.js';
 import { errName } from '../src/conn/telegram/connector.js';
 import { telegramLogin, type LoginClient } from '../src/conn/telegram/login.js';
-import { connectTelegram, createTelegramClient, mtcuteTelegramApi, sessionOf } from '../src/conn/telegram/mtproto.js';
+import { connectTelegram, createTelegramClient, mtcuteTelegramApi, mtcuteTelegramSend, sessionOf } from '../src/conn/telegram/mtproto.js';
 import { normalizeTelegram } from '../src/conn/telegram/normalize.js';
 import { RawTelegram } from '../src/conn/telegram/raw.js';
 import { readSessionFile, TelegramSessionFile } from '../src/conn/telegram/session.js';
@@ -227,7 +227,7 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     expect(await api.getDifference(st)).toEqual({ items: [], state: { pts: 30, qts: 2, date: 150 }, final: false });
   });
 
-  it('dialogs: all pages, the next page offset from the last dialog and its peer resolved from the cache', async () => {
+  it("dialogs: all pages, the next page offset from the last dialog and its peer from the page's own entities", async () => {
     const users = Array.from({ length: 100 }, (_, i) => userEntity(String(6000000001 + i), `U${i}`));
     const page1 = { _: 'messages.dialogsSlice', count: 102,
       dialogs: users.map((u, i) => ({ _: 'dialog', peer: { _: 'peerUser', userId: u.id }, topMessage: 1000 + i })),
@@ -246,7 +246,8 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     expect(fake.calls[0]).toMatchObject({ offsetDate: 0, offsetId: 0, offsetPeer: { _: 'inputPeerEmpty' }, limit: 100 });
     expect(fake.calls[1]).toMatchObject({ offsetDate: 1796110099, offsetId: 1099, offsetPeer: { _: 'inputPeerUser', userId: 6000000100 } });
     expect(Long.isLong(fake.calls[1]!['hash'])).toBe(true);
-    expect(fake.resolved).toEqual([6000000100]);
+    expect(fake.calls[1]!['offsetPeer']).toMatchObject({ accessHash: Long.fromInt(1) }); // the full entity's hash, no lookup
+    expect(fake.resolved).toEqual([]);
   });
 
   it('history: resolves the marked peer, keeps the chat kind seen in dialogs, and offers the file for download', async () => {
@@ -274,6 +275,65 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     expect(loc).toBeInstanceOf(FileLocation);
     expect(loc.dcId).toBe(4);
     expect(loc.location).toMatchObject({ _: 'inputDocumentFileLocation', fileReference: new Uint8Array([9, 9]), thumbSize: '' });
+  });
+
+  it("history: a chat the dialogs listed keeps its full access hash, whatever min form a later result carries (D-430)", async () => {
+    // mtcute's storage overwrites a full user with the `min` one a group's history carries; resolving the private chat
+    // afterwards failed, chat after chat. The api keeps the dialogs' input peers and never lets a min entity replace one.
+    const alex = { _: 'user', id: 5000000002, firstName: 'Alex', accessHash: Long.fromInt(41) };
+    const channel = { _: 'channel', id: 1700000001, title: 'Partners (synthetic)', megagroup: true, accessHash: Long.fromInt(42), date: 0 };
+    const minAlex = { ...alex, min: true, accessHash: Long.fromInt(99) };
+    const { fake, client } = fakeClient({
+      'messages.getDialogs': () => ({ _: 'messages.dialogs', messages: [], users: [alex], chats: [channel, { _: 'chat', id: 900, title: 'G' }],
+        dialogs: [{ _: 'dialog', peer: { _: 'peerUser', userId: alex.id }, topMessage: 5 },
+          { _: 'dialog', peer: { _: 'peerChannel', channelId: channel.id }, topMessage: 9 },
+          { _: 'dialog', peer: { _: 'peerChat', chatId: 900 }, topMessage: 3 }] }),
+      'messages.getHistory': () => ({ _: 'messages.channelMessages', inexact: false, pts: 1, count: 0, messages: [], topics: [],
+        users: [minAlex], chats: [{ ...channel, min: true, accessHash: undefined }] }),
+    });
+    const api = mtcuteTelegramApi(client);
+    expect(await api.dialogs()).toHaveLength(3);
+    await api.history('-1001700000001', { minId: 0, offsetId: 0, limit: 100 }); // carries Alex as min
+    await api.history('5000000002', { minId: 0, offsetId: 0, limit: 100 });
+    await api.history('-900', { minId: 0, offsetId: 0, limit: 100 });
+    const peers = fake.calls.filter((c) => c['_'] === 'messages.getHistory').map((c) => c['peer']);
+    expect(peers).toEqual([{ _: 'inputPeerChannel', channelId: channel.id, accessHash: Long.fromInt(42) },
+      { _: 'inputPeerUser', userId: alex.id, accessHash: Long.fromInt(41) }, { _: 'inputPeerChat', chatId: 900 }]);
+    expect(fake.resolved).toEqual([]);
+  });
+
+  it("send: the chat's full input peer from the connector's results, not mtcute's storage after a min overwrite (D-430)", async () => {
+    // After a group's history carried Alex as min, mtcute's resolvePeer hands back the min access hash (99 here), which
+    // Telegram refuses as PEER_ID_INVALID. The gate's sending surface shares the client and reads the connector's map.
+    const alex = { _: 'user', id: 5000000002, firstName: 'Alex', accessHash: Long.fromInt(41) };
+    const channel = { _: 'channel', id: 1700000001, title: 'Partners (synthetic)', megagroup: true, accessHash: Long.fromInt(42), date: 0 };
+    const { fake, client } = fakeClient({
+      'messages.getDialogs': () => ({ _: 'messages.dialogs', messages: [], users: [alex], chats: [channel],
+        dialogs: [{ _: 'dialog', peer: { _: 'peerUser', userId: alex.id }, topMessage: 5 },
+          { _: 'dialog', peer: { _: 'peerChannel', channelId: channel.id }, topMessage: 9 }] }),
+      'messages.getHistory': () => ({ _: 'messages.channelMessages', inexact: false, pts: 1, count: 0, messages: [], topics: [],
+        users: [{ ...alex, min: true, accessHash: Long.fromInt(99) }], chats: [] }),
+      'messages.sendMessage': () => ({ _: 'updateShortSentMessage', id: 77, date: 1796115600, pts: 1, ptsCount: 1 }),
+    });
+    fake.resolvePeer = async (id: number) => {
+      fake.resolved.push(id);
+      return { _: 'inputPeerUser', userId: id, accessHash: Long.fromInt(99) }; // the storage's min form
+    };
+    const api = mtcuteTelegramApi(client);
+    await api.dialogs();
+    await api.history('-1001700000001', { minId: 0, offsetId: 0, limit: 100 });
+    const send = mtcuteTelegramSend(client);
+    expect(await send.sendText('5000000002', 'On it.', { randomId: 7n, replyTo: null, topicId: null })).toEqual({ id: 77, date: 1796115600 });
+    const sent = fake.calls.find((c) => c['_'] === 'messages.sendMessage');
+    expect(sent?.['peer']).toEqual({ _: 'inputPeerUser', userId: alex.id, accessHash: Long.fromInt(41) });
+    expect(fake.resolved).toEqual([]);
+    // A chat no result of this client carried still goes through mtcute's storage.
+    await send.sendText('5000000077', 'Hi.', { randomId: 8n, replyTo: null, topicId: null });
+    expect(fake.resolved).toEqual([5000000077]);
+    // Another client has its own map: nothing leaks between sessions.
+    const other = fakeClient({ 'messages.sendMessage': () => ({ _: 'updateShortSentMessage', id: 1, date: 1, pts: 1, ptsCount: 1 }) });
+    await mtcuteTelegramSend(other.client).sendText('5000000002', 'Hi.', { randomId: 9n, replyTo: null, topicId: null });
+    expect(other.fake.resolved).toEqual([5000000002]);
   });
 
   it('history: messagesNotModified is empty; an unknown chat throws (the sweep marks it incomplete)', async () => {

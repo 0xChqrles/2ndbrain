@@ -14,6 +14,10 @@ import { ChannelType } from './raw.js';
 export interface SlackConversation {
   id: string;
   type: ChannelType;
+  /** A channel's or private channel's name, without `#` (D-430). Absent for a DM or group DM: see `user` and members. */
+  name?: string;
+  /** A DM's other member (users.conversations `user`). */
+  user?: string;
 }
 
 export interface SlackWebApi {
@@ -27,6 +31,8 @@ export interface SlackWebApi {
   history(channel: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
   /** conversations.replies of one thread after `oldest` (exclusive). */
   replies(channel: string, threadTs: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
+  /** conversations.members, all pages (mpim:read): a group DM's members, so it can be named after them (D-430). */
+  members?(channel: string): Promise<string[]>;
   /** users.info: a user's display name (users:read), or null when Slack has none (D-284 (12)). */
   userName?(userId: string, onEmail?: (email: string) => void): Promise<string | null>;
 }
@@ -102,7 +108,7 @@ const MAYBE_DONE = new Set(['internal_error', 'fatal_error', 'request_timeout', 
 const Envelope = z.looseObject({ ok: z.boolean(), error: z.string().optional(),
   response_metadata: z.looseObject({ next_cursor: z.string().optional() }).optional() });
 const Conversation = z.looseObject({ id: z.string(), is_im: z.boolean().optional(), is_mpim: z.boolean().optional(),
-  is_private: z.boolean().optional() });
+  is_private: z.boolean().optional(), name: z.string().optional(), user: z.string().optional() });
 
 export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & SlackSendApi {
   const base = (opts.baseUrl ?? 'https://slack.com/api').replace(/\/+$/, '');
@@ -196,9 +202,23 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & S
         withCursor({ types: 'public_channel,private_channel,mpim,im', exclude_archived: 'false', limit: '200' }, cursor));
       const channels = z.array(Conversation).parse(j['channels']);
       return {
-        conversations: channels.map((c) => ({ id: c.id, type: c.is_im ? 'im' : c.is_mpim ? 'mpim' : c.is_private ? 'group' : 'channel' })),
+        conversations: channels.map((c): SlackConversation => {
+          const type = c.is_im ? 'im' : c.is_mpim ? 'mpim' : c.is_private ? 'group' : 'channel';
+          // A group DM's own name is Slack's `mpdm-a--b--c-1` handle list, not a name: it is named after its members.
+          const name = type === 'channel' || type === 'group' ? c.name?.trim().slice(0, 200) : undefined;
+          return { id: c.id, type, ...(name ? { name } : {}), ...(type === 'im' && c.user ? { user: c.user } : {}) };
+        }),
         next: next(j),
       };
+    },
+    async members(channel) {
+      const out: string[] = [];
+      for (let cursor: string | null = null, first = true; first || cursor !== null; first = false) {
+        const j = await call('conversations.members', opts.userToken, withCursor({ channel, limit: '200' }, cursor));
+        out.push(...z.array(z.string()).parse(j['members']));
+        cursor = next(j);
+      }
+      return out;
     },
     async userName(userId, onEmail) {
       const j = await call('users.info', opts.userToken, { user: userId });

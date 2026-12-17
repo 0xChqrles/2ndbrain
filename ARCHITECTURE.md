@@ -159,7 +159,7 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 |---|---|---|
 | `postgresql@18-main` | data | |
 | `sbrain.service` | `sbrain serve --connectors`: connectors, orch, outbox, MCP endpoint, proxy, cockpit | One process, one advisory lock (D-164, D-235). As built (D-226) |
-| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303); two warm tool-less `claude -p` for the quick answers, the last question's and a spare (D-428) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
 | Mission workspaces | one git worktree per mission, optionally one container | Isolation for concurrency only (§10.4) |
 | Sidecars (later) | Beeper Server or mautrix bridges; embedding model | Behind HTTP contracts |
 | Timers | backup 03:30, restore test + selftest weekly, heartbeat to a dead-man URL every 5 min, nightly live run | As built (M4) |
@@ -224,6 +224,17 @@ activation is the run's trigger, else the session. *As built (issue #105, D-422)
 read-only, gives the dated view of a subject (MEMORY §8.6). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
 an `attach` session is one activation for its whole length (D-278). The gate validates each
 call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
+
+*As built (usable MVP, D-430):* `message_find`, read-only, finds messages by person, source, conversation, words and
+time, newest first, and `memory_get` on an event also returns its thread (MEMORY §8.6). Every session lists the same
+eleven tools: `memory_search`, `memory_get`, `memory_state`, `message_find`, `memory_propose`, `action_submit`,
+`mission_start`, `notify_owner`, `message_draft`, `message_send` and `handoff`.
+
+*As built (usable MVP, D-428):* a third shape beside the two runtimes, the **warm session** of the quick answers: one
+tool-less `claude -p` kept running with its stdin open, one user line per question and the answer streamed back
+(`harness/warm.ts`, `orch/quick.ts`). Its system prompt is a preload built by code from `knowledge/` at HEAD, the same
+bytes until one of its files changes, so the prompt cache keeps it between questions. Each answer is a run of the main
+agent with trigger `quick`, on route `lead`; a warmed spare waits for the next question.
 
 ### 5.2 Agent sessions
 
@@ -290,6 +301,15 @@ directory `<data>/missions/<id>` without a local base (D-281). Lead worktrees, m
 the backup. Halt kills each session's whole process
 tree, sudo children included, and a headless session's leftovers die when its root exits (`core/proctree.ts`;
 ACTIONS.md §9.8; D-274).
+
+*As built (usable MVP, D-434):* **live turns and Stop.** The Claude driver reports each whole text block of a turn and
+each tool call with a short label (the Bash or Task description, `Read <path>`, `Grep <pattern>`, an MCP tool's name);
+a subagent's lines give no text, and mission events keep metadata only (D-308). While an owner turn runs, orch hands
+them to `orch/turnlive.ts`, a per-thread view in process memory only (a buffer replayed to a late viewer, its
+listeners, the turn's AbortController), which the web cockpit streams. Nothing of it is stored; the reply is. The
+owner's Stop aborts the turn's signal, which kills the session's whole tree; the run ends `failed` with error
+`stopped`, the owner gets a "Stopped" reply where they wrote, the job ends done, and `stoppedActivation` keeps the turn
+from running again after a crash or a restart. A new owner message while a turn runs still waits for it (D-317).
 
 ### 5.3 Context assembly — D-10
 
@@ -398,7 +418,7 @@ Removed (D-239). The section number is kept for references.
 | Surface | Use |
 |---|---|
 | **Telegram forum** (owner + bot) | Default. One topic per agent: `Main`, one per project, one per running mission, plus `System`. A message in a topic goes to that agent; a message outside any topic goes to the main agent, which answers or hands over (D-325). Typed "yes", "go", "oui" answers a pending ask (D-241) |
-| **PWA cockpit** (M3) | inbox, threads, decisions on the phone |
+| **PWA cockpit** (M3) | inbox, threads, decisions on the phone; a running turn followed live and stopped (D-434); quick answers on `/quick` (D-428); the Knowledge conversation on the live memory (D-435) |
 | **`sbrain chat [main \| pl:<project>]`, `sbrain attach <agent>`** | long sessions from the laptop; `attach` opens the interactive Claude Code TUI on the agent's thread |
 | **Remote Control** | an agent's session from the Claude app (account A, D-179) |
 | **WhatsApp groups** (later) | one group per agent on the owner's existing bot number (D-244) |
@@ -497,6 +517,21 @@ Adding a source is a connector plus a row in `sources`. No authorization step (D
 label, D-364; for `owntracks` the phone's `<user>/<device>`, D-385) (re-adding updates it and makes it active again);
 `sbrain source list` shows each source's effective default scope and its activation date. `sbrain telegram login` and
 `sbrain whatsapp login` print the command to run.
+
+**Catch-up and names (usable MVP, D-430).** *Slack:* after every Socket Mode hello the connector sweeps wide: for
+each conversation it reads 30 days back from the cursor (`THREAD_LOOKBACK_MS`) only to find thread roots whose
+`latest_reply` is after the cursor, and fetches the replies posted since; the 15-minute sweep stays narrow. The window
+is for correctness after an outage, not a limit on agents (D-315), and a re-read stores nothing twice. Each raw row
+carries `channel_name` (a channel's name without `#`, or a DM's other members; `conversations.members` for a group
+DM), which normalize turns into the conversation's title (`#name`, or the names); a live event takes the name the last
+sweep listed. `sbrain source slack titles` makes one `users.conversations` pass and writes the titles on the
+conversation entities, keeping their routes. *Telegram:* the connector keeps each chat's full input peer from dialogs,
+history and updates, and a `min` entity never replaces it (mtcute's peer cache did, which failed the later chats
+sharing a person [UNVERIFIED on the live instance]); a chat with stored messages but no cursor starts from its newest
+stored id, a read cut short resumes from its `walk:<peer>` row, and each chat that ends incomplete is logged by error
+class only and counted in the sweep's log line. The send path (`mtcuteTelegramSend`) reads the same map, kept per
+client on the one leased client, before mtcute's `resolvePeer` and a last dialogs sweep [UNVERIFIED: that it ends the
+live `PEER_ID_INVALID` refusals].
 
 **WhatsApp** (D-368, D-369): `sbrain whatsapp login [--phone <number>]` links sbrain as a companion device once (a QR
 code, or a pairing code typed on the phone); the device store is `SBRAIN_WHATSAPP_STORE` (mode 0600, not backed up).
@@ -673,6 +708,12 @@ a crash. Messages arriving during a read form the next burst. The single-item pa
 Inbound and Writer context covers the triggering day and today with the conversational handoff from the day
 preceding the trigger. The Writer's owner examples come from those active days.
 
+**Pull mode (D-427).** With the owner setting `autonomy` at `pull`, a message from someone else is stored, routed and
+searchable (`memory_search`, `message_find`, the day's experiences) but not Q-read: no model call and no record, and a
+later switch to push does not read it again. The owner's own messages are still read, for their commitments, and their
+burst leaves out the inbound messages queued on the thread. An `act` record starts no inbound session; a message that
+stopped a queued send still gets one (§7.8). Absent or `push`, the rest of this section is unchanged.
+
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
 ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
 is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
@@ -720,6 +761,9 @@ session acts with sbrain's tools, keyed on the activation (D-277): it gets a rep
 `newer_inbound` when someone wrote in the thread since the draft), records commitments,
 starts missions, tells the owner with `notify_owner`, or does nothing.
 
+- **Pull mode (D-427):** an `act` ask starts nothing; the owner hands an item to an agent when they want it handled
+  (the brief's Handle, a conversation, a quick answer). A message that stopped a send the owner queued still gets its
+  session. The notes of an inbound session the owner did not start are logged, not delivered (INTERFACE §11.3).
 - **One session per thread at a time, in order:** a job whose thread has an earlier message's inbound job pending is
   deferred (no attempt spent); when it runs, it is a no-op if a finished session on the thread already saw its message
   (the run's manifest `thread_seen`) and it stopped no send.
@@ -1048,10 +1092,10 @@ other; every codex rung runs gpt-6.2-sol):
 |---|---|---|---|
 | `qreader` | triage of every inbound event | Opus 5.5 medium (Sonnet 5.5 failed the triage eval, D-314) | the Claude plans → `codex` medium → `claude-api` |
 | `cos` | the CoS case step (the CoS's session runs on `lead`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
+| `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report; the quick answers' warm sessions (D-428) | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan; Gemini only, no Claude rung; a Writer error fails the call (D-333) |
+| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan or answers a transient error (D-431); Gemini only, no Claude rung; a Writer error fails the call (D-333) |
 | `absorb` | structured historical extraction with Antigravity (D-393) | Gemini 4 Neon high | `gemini-plan` |
 | `curator` | nightly memory and historical extraction on installations without Antigravity | Opus 5.5 high | the Claude plans → `claude-api` |
 | `initial_review` | explicit initial review with `absorb review` (D-394) | Gemini 4 Neon XHigh | `gemini-plan` |
@@ -1094,6 +1138,13 @@ medium (D-314); the deterministic prefilter keeps noise away from it.
 > `recap` and `bulk` are on (D-316); `sbrain eval <suite> --llm live --model qreader=openai/gpt-6.2-sol@medium`
 > measures one [UNVERIFIED: a live codex step, its `outputSchema` under OpenAI's strict structured outputs].
 
+*As built (usable MVP, D-431):* two more refusals count as `shed`. Codex's `unauthorized` (a revoked sign-in) joins its
+usage and rate limits, so a step moves to its next rung or waits instead of failing its attempts; at the bottom of a
+ladder its job defers again and again and never dead-letters, so alert 1 does not fire for it. agy's transient errors
+(500, 503, `UNAVAILABLE`, `INTERNAL`, "high demand", "overloaded") are `shed` too, so the Writer moves from
+`gemini-plan` to `gemini-api` in the same run [UNVERIFIED: a real Google 503 text]. The quick answers (D-428) pick on
+route `lead` with harness `claude`: a refused lane is dropped and the question asked again on a fresh warm process.
+
 ---
 
 ## 13. Observability, testing (replay and evals), operations
@@ -1113,6 +1164,9 @@ refused by its vendor, and resolves when a lane reopens.
 *As built (D-369):* alert 2 also covers the WhatsApp link's own states (not linked, logged out, wrong account,
 temporarily banned, client outdated, replaced, offline 15 min) and the owner's phone unseen for 10 days; `sbrain status`
 prints one `whatsapp` line per source.
+*As built (usable MVP, D-432):* while `brief_time` is `off` (D-371) alerts 1 and 2 get tier `decide` instead of
+`brief`, so they arrive at the next decision window instead of never; alerts 3 and 4 stay interrupts. Pull mode
+(D-427) does not touch them: they are the system's failures, not messages the owner received.
 *As built (step 4, plan M3, D-308):* `mission_events` holds a mission session's driver events (metadata only, §10.3);
 `sbrain trace` on the mission's session shows the run's tool calls counted per tool.
 
@@ -1165,6 +1219,13 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
   a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
   (D-257).
 - The real VPS (Q4, answered: D-324) is §16 step 3, in progress on the owner's host.
+- *Usable MVP (a fix, no decision; `deploy/README.md`):* every `deploy.sh` installs the repository's systemd units,
+  its `tmpfiles.d` entry and the `sudo sbrain` wrapper, reloads systemd, and enables `sbrain` once serve holds its lock;
+  it stops a standalone `sbrain-cockpit-web` before the build, since the build replaces what it runs. A hand edit of a
+  unit is overwritten: host-only changes go in a drop-in. The backup's `pg_dump` writes a file and `pg_restore` reads
+  it as an argument, never from stdin (an early exit on a large dump was an uncaught EPIPE that left the scratch
+  database behind), and the restore test first drops scratch databases left by an earlier run [UNVERIFIED on the
+  real host].
 
 ### 13.5 Success metrics — D-78
 

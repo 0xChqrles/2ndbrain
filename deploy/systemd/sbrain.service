@@ -1,5 +1,5 @@
 # sbrain: one service for every module (D-113): the gate, orch, the step agents, the notifier, the Telegram cockpit,
-# the web cockpit, the metering proxy and the connectors. Installed by deploy/provision.sh; restarted by deploy/deploy.sh.
+# the web cockpit, the metering proxy and the connectors. Installed by provision.sh and by every deploy.sh.
 # Secrets are files in /etc/sbrain/creds (root:sbrain, 0640; D-226). The agent sessions (Claude Code on the host with
 # full tools and passwordless sudo, D-242, D-273) run as this user inside this unit, so they can read them too (D-241).
 [Unit]

@@ -283,6 +283,10 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   report per day. Code validates dates and evidence ids, renders Markdown and removes the working files before
   committing. An invalid report fails the run before publication. A fingerprint of the day's input in the journal
   skips unchanged work. The journal and permanent edits share the curator's merge, search index and Git export.
+  *First sleep (D-433):* before the first journal page exists, sleep starts from the earlier of the scheduled night's
+  eve and the owner-local date of the root watermark's commit, so a first job that dead-lettered, or nights that never
+  ran, lose no day. `sbrain absorb sleep` asks for the root's sleep now: it moves a postponed root job to now, says when
+  one runs, or queues `curator:root:<today>`, which files every day before today; it only writes a job, so serve may run.
 - **Visibility (D-388).** Each journal section cites source ids. A summary is active through the next local day.
   Observations, situations and inferred patterns have an inclusive local end date or enter the archive immediately.
   An open situation can instead stay visible until a later entry closes it by its first evidence id. Patterns are
@@ -316,7 +320,10 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   It keeps ordinary archive extraction and style jobs intact. A snapshot of older reads from before D-390 and
   recent routed conversation evidence gets memory-only replay, by source. Consider the latest non-erased
   versions and leave trashed Bear notes out of the replay. The root's nightly job defers until the initial review
-  finishes, keeping the staged observations together. Wait for imports and extraction to finish, including
+  finishes, keeping the staged observations together. *Amended by D-433:* a queued monthly review no longer holds the
+  nightly sleep back (the tick used to skip the night while any retrospective job was pending, and a monthly one waits
+  for its Codex lane); it has its own worktree, branch and watermark and merges one at a time with sleep.
+  Wait for imports and extraction to finish, including
   recovery of failed jobs and unread records. The default review runs through the Codex account with high effort and
   receives the grouped observations, source notes, identity directory, journal references, existing knowledge
   and, initially, the owner's conversations with the system. Separate speakers on shared accounts. Compare
@@ -478,6 +485,11 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
   once (a restart after the merge finds the watermark naming its run and only stores, crash point
   `orch.absorb.after_merge`).
+  *History a rebuild covered (D-429).* After an offline rebuild (D-399) is promoted, `sbrain absorb covered --sources
+  <ids> --by <commit>` (serve stopped; `--dry-run` counts and rolls back) gives every message of those sources routed
+  to the pass and not yet absorbed an `absorb` stage `{run: null, asks: [], covered_by: "rebuild:<commit>"}` in one
+  audited transaction, so their queued jobs end with no session and the history is not extracted twice. No memory text
+  changes; deleting the rows with that `covered_by` undoes it.
   *Slices and AI exports (D-363).* A slice is also cut at about 200,000 characters of text (at least one message):
   an assistant's answers are long. An AI data export's source (D-362) has one job over all its conversations
   (`absorb:<source>:all`), whole conversations in order, one session after another. Its sessions are told the transcript
@@ -543,6 +555,24 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   prefer a longer matching title over its substring. The file follows the ordinary session scope. Track
   content hashes in the thread to avoid reinserting unchanged profiles. Fresh sessions receive the current
   matches. Names never establish account links.
+- **As built (usable MVP, D-430): messages by person, place and time.** `message_find` (`gate/memory.ts`
+  `findMessages`, migration 0051's indexes) answers "what did X say on Slack", which word ranking does not: every
+  argument is optional (`from`, `source`, `conversation`, `query` with every word required, `since`/`until` as a local
+  day or a time, `direction`, `limit` default 20 with no maximum, `offset` and `next_offset`). Messages come newest
+  first, the latest version only, never erased or deleted ones, real and synthetic data never mixed; each has its id,
+  time, source, conversation (key, type, title), thread key and size, author under their profile title, permalink,
+  whole text and attachments with their stored path. `from` is an entity id, a `people/` path, an account or a name:
+  names are matched without case or accents on entity names, profile titles, spellings and `sbrain-alias:` lines and
+  every account merged into the person, whole words first, then prefixes; a name that fits several people lists them
+  all and tags each message with its profile. A conversation's title is the normalize title, else its entity's
+  `attrs.title` (Slack names, ARCHITECTURE §7.2). `memory_get` on an event also gives its conversation, profile,
+  attachments and thread, oldest first: a real thread whole; a thread that is the whole chat (a DM, WhatsApp, an email
+  thread) as the 20 messages on each side with `thread_whole: false`, and `message_find` reads further.
+- **`<latest>` (usable MVP, D-430).** When the owner's message names a person (a whole title, spelling or alias, or
+  its first word; common words, source words and the owner never count), every agent's turn gets that person's 10
+  newest messages, whole, and the newest one's thread, as a `<latest>` block before `<recalled>`, narrowed by a source
+  word ("on slack", "sur slack"). The ids go into the manifest as `latest:<id>`, so a later turn shows only new ones.
+  [UNVERIFIED] A first name that is also a common word can trigger the block.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 - **As built (issue #103, D-408): the recall inspector.** The cockpit's `/knowledge/recall` runs a question through
   `turnRecall` itself, with an owner turn's inputs: the agent and its domain, the clock and zone, and either a fresh
@@ -615,6 +645,14 @@ scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`
   - re-renders views; for dossier lines that cite the item, opens a removal PR and then rewrites the local knowledge-repo history (`git filter-repo` for that path) on approval; the off-box copy is an encrypted bundle, so its horizon is the backup horizon;
   - deletes delivered Telegram bot messages that carried the content via `deleteMessage` where Telegram still allows it (48 h for bot messages in groups), and records the residue;
   - destroys the per-source DEK when a whole source is erased.
+  - *Usable MVP (D-428):* a quick answer's draft goes with its event (the drafts' trigger). Its run (trigger `quick`,
+    a fresh ref, so memory_forget's trigger-ref rules never find it) is reached by `forget_quick_answers` (migration
+    0052), called by gate/forget.ts in the forget's transaction: an answer to a forgotten message (its manifest's
+    `event_id`), or one whose text or question shows a forgotten fragment, loses `runs.output` and its manifest's
+    question; the CLI's summary counts them. The quick pool then drops its warm process and the last answer it keeps
+    for a follow-up before the next question, and the Knowledge conversations held in serve's memory are dropped at
+    the next visit (`lastForget`, the newest `memory.forget` audit row). Runs are not exported, so the export/import
+    round trip is unaffected.
 
   The audit log keeps IDs and hashes only. The backup erasure horizon is the 30-day restic retention, which is documented.
 - **Retention:** `sources.retention_days`. A nightly job erases expired raw content. Owner-confirmed claims survive with an `evidence_expired` marker.

@@ -208,6 +208,8 @@ export interface InitInfo {
 export interface ResultInfo {
   subtype: string;
   isError: boolean;
+  /** The provider's (or the metering proxy's) HTTP status of a failed run (`api_error_status`); null otherwise. */
+  apiErrorStatus: number | null;
   numTurns: number;
   durationMs: number;
   durationApiMs: number;
@@ -225,8 +227,13 @@ export interface TurnUsage {
 }
 
 /**
- * Incremental reader of `--output-format stream-json`: collects init, tool calls and the result, and
- * reports init, each tool call and the result as driver events (./driver.ts) when given `onEvent`.
+ * Incremental reader of `--output-format stream-json`: collects init, tool calls and the result, and reports init, each
+ * tool call (with its label), each text block of the main conversation, each text delta (`stream_event` lines, with
+ * `--include-partial-messages`) and the result as driver events (./driver.ts) when given `onEvent`. A subagent's lines
+ * (a non-null `parent_tool_use_id`) give no text: the live view shows the session's own words. Shapes observed on Claude
+ * Code 2.1.352 (`stream_event` → `event.type` `content_block_delta`, `event.delta` `{type: 'text_delta', text}`, then the
+ * whole `assistant` message; one `result` line per user line in `--input-format stream-json`, its `usage` that
+ * turn's) [UNVERIFIED: the pinned 2.1.332 is assumed to print the same].
  */
 export class StreamState {
   inits: InitInfo[] = [];
@@ -290,6 +297,10 @@ export class StreamState {
       this.compactions += 1;
       this.#onEvent?.({ kind: 'compacted', trigger: typeof meta.trigger === 'string' ? meta.trigger : 'unknown',
         ...(typeof meta.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}) });
+    } else if (type === 'stream_event') {
+      const ev = (m['event'] ?? {}) as { type?: unknown; delta?: { type?: unknown; text?: unknown } };
+      if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string'
+        && ev.delta.text !== '' && !nested(m)) this.#onEvent?.({ kind: 'delta', text: ev.delta.text });
     } else if (type === 'assistant') {
       const msg = (m['message'] ?? {}) as { id?: unknown; model?: unknown; content?: unknown; usage?: Record<string, unknown> };
       // One API response can arrive as several assistant lines (one per content block): one turn per message id,
@@ -314,12 +325,18 @@ export class StreamState {
         }
       }
       for (const b of Array.isArray(msg.content) ? (msg.content as Record<string, unknown>[]) : []) {
+        if (b['type'] === 'text' && typeof b['text'] === 'string' && b['text'].trim() !== '' && !nested(m)) {
+          this.#onEvent?.({ kind: 'text', text: b['text'] });
+          continue;
+        }
         if (b['type'] !== 'tool_use') continue;
         const name = String(b['name']);
         this.toolCalls.push(name);
         const paths = editedPaths(name, b['input']);
         for (const p of paths) if (!this.touched.includes(p)) this.touched.push(p);
-        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use', ...(paths.length > 0 ? { paths } : {}) });
+        const label = toolLabel(name, b['input']);
+        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use', ...(paths.length > 0 ? { paths } : {}),
+          ...(label !== undefined ? { label } : {}) });
       }
     } else if (type === 'result') {
       if (typeof m['result'] === 'string') this.resultText = m['result'];
@@ -329,7 +346,8 @@ export class StreamState {
       if (structured !== null && typeof structured === 'object') this.resultText = JSON.stringify(structured);
       const num = (k: string): number => (typeof m[k] === 'number' ? (m[k] as number) : 0);
       this.result = {
-        subtype: String(m['subtype'] ?? ''), isError: m['is_error'] === true, numTurns: num('num_turns'),
+        subtype: String(m['subtype'] ?? ''), isError: m['is_error'] === true,
+        apiErrorStatus: typeof m['api_error_status'] === 'number' ? (m['api_error_status'] as number) : null, numTurns: num('num_turns'),
         durationMs: num('duration_ms'), durationApiMs: num('duration_api_ms'),
         totalCostUsd: typeof m['total_cost_usd'] === 'number' ? (m['total_cost_usd'] as number) : null,
         usage: (m['usage'] as Record<string, unknown> | undefined) ?? null,
@@ -340,6 +358,54 @@ export class StreamState {
   }
 
 }
+
+/** A line of a subagent's conversation (the Task tool's), not the session's own. */
+const nested = (m: Record<string, unknown>): boolean => typeof m['parent_tool_use_id'] === 'string';
+
+/** The longest label the live view gets (one line). */
+export const TOOL_LABEL_MAX = 200;
+
+/** The input field that says what a Claude Code tool call is about (D-434), shown after the tool's name. */
+const LABEL_FIELDS: Readonly<Record<string, string>> = { Read: 'file_path', Edit: 'file_path', MultiEdit: 'file_path',
+  Write: 'file_path', NotebookEdit: 'notebook_path', Glob: 'pattern', Grep: 'pattern', WebFetch: 'url', WebSearch: 'query' };
+
+/**
+ * What a tool call is about, for the owner's live view of a turn (D-434): the Bash or Task call's own description, a
+ * file tool's path or a search's pattern after the tool's name, an MCP tool's name without its server
+ * (sbrain's own in plain words, SBRAIN_LABELS). One line, at most TOOL_LABEL_MAX characters; undefined when the
+ * call says nothing more than its name.
+ */
+export function toolLabel(name: string, input: unknown): string | undefined {
+  const field = (k: string): string | null => {
+    const v = input !== null && typeof input === 'object' ? (input as Record<string, unknown>)[k] : undefined;
+    return typeof v === 'string' && v.trim() !== '' ? v : null;
+  };
+  const line = (t: string): string => {
+    const one = t.replace(/\s+/g, ' ').trim();
+    return one.length > TOOL_LABEL_MAX ? `${one.slice(0, TOOL_LABEL_MAX - 1)}…` : one;
+  };
+  const sep = name.startsWith('mcp__') ? name.indexOf('__', 'mcp__'.length) : -1;
+  if (sep > 0 && sep + 2 < name.length) {
+    const tool = name.slice(sep + 2);
+    const said = name.startsWith('mcp__sbrain__') ? SBRAIN_LABELS[tool] : undefined;
+    if (said === undefined) return line(tool);
+    const about = field('from') ?? field('query') ?? field('subject') ?? field('conversation');
+    return line(about === null ? said : `${said}: ${about}`);
+  }
+  if (name === 'Bash' || name === 'Task' || name === 'Agent') {
+    const d = field('description');
+    return d === null ? undefined : line(d);
+  }
+  const k = LABEL_FIELDS[name];
+  const v = k === undefined ? null : field(k);
+  return v === null ? undefined : line(`${name} ${v}`);
+}
+
+/** sbrain's own tools in the owner's words (the live thread page, D-434). */
+const SBRAIN_LABELS: Readonly<Record<string, string>> = { message_find: 'Looking up messages', memory_search: 'Searching the memory',
+  memory_get: 'Reading a message and its thread', memory_state: 'Checking where things stand', memory_propose: 'Noting something to remember',
+  message_draft: 'Writing a draft', message_send: 'Handing over the draft', action_submit: 'Taking an action', mission_start: 'Starting a mission',
+  notify_owner: 'Leaving a note', handoff: 'Handing the work over' };
 
 /** Claude Code's file-editing tools and the input field that names the file (D-342). */
 const EDIT_TOOLS: Readonly<Record<string, string>> = { Edit: 'file_path', MultiEdit: 'file_path', Write: 'file_path',

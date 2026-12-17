@@ -86,15 +86,22 @@ export interface DriverReviewTarget {
 }
 
 /**
- * What a turn reports while it runs: metadata only, never content (a mission's are stored in mission_events, plan M3,
- * D-308). `item`: the engine's item type for the call (Claude `tool_use`; Codex `commandExecution`, `mcpToolCall`,
- * `fileChange`, …). `paths`: the files a file-editing call names (Claude's Edit, Write and NotebookEdit; Codex's
- * `fileChange`), as the engine gave them (D-342). `status`: how the turn ended in the engine's words (Codex's turn
- * status, Claude's result subtype).
+ * What a turn reports while it runs. `item`: the engine's item type for the call (Claude `tool_use`; Codex
+ * `commandExecution`, `mcpToolCall`, `fileChange`, …). `paths`: the files a file-editing call names (Claude's Edit,
+ * Write and NotebookEdit; Codex's `fileChange`), as the engine gave them (D-342). `label`: what the call is about, for
+ * the owner's live view of a turn (D-434): the Bash call's description, the file a file tool names, an MCP tool's own
+ * name (harness/claude.ts toolLabel); absent: nothing better than `name`. `status`: how the turn ended in the engine's
+ * words (Codex's turn status, Claude's result subtype).
+ * `text` and `delta` carry content, the assistant's own words: `text` a whole text block of the main conversation,
+ * `delta` a piece of one as it streams (only with `--include-partial-messages`, the warm process, harness/warm.ts; the
+ * whole block still follows as `text`). They feed the owner's live view and the quick answers (D-428, D-434) and are
+ * never stored: a mission's events (mission_events, plan M3, D-308) keep metadata only (serve/agentrun.ts drops them).
  */
 export type DriverEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
+  | { kind: 'tool_call'; name: string; item?: string; paths?: string[]; label?: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'delta'; text: string }
   /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   /** The engine compacted the session's context (Claude's `compact_boundary`, D-345): `trigger` auto or manual. */

@@ -21,6 +21,7 @@ export const ICONS: Readonly<Record<string, string>> = {
   inbox: svg('<path d="M3.5 13.5 6 5.5h12l2.5 8v4a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M3.5 13.5h4.8l1.2 2.5h5l1.2-2.5h4.8"/>'),
   threads: svg('<path d="M20 11.5a8 8 0 0 1-11.7 7.1L4 20l1.3-4.1A8 8 0 1 1 20 11.5z"/><path d="M9 10.5h6M9 13.5h3.5"/>'),
   knowledge: svg('<circle cx="12" cy="12" r="2.2"/><ellipse cx="12" cy="12" rx="9" ry="3.8"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(120 12 12)"/>'),
+  quick: svg('<path d="M13.2 3 5.5 13.4h5.8L10.4 21l8.1-10.6h-5.9z"/>'),
   controls: svg('<path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15.2" cy="7" r="2.2"/><circle cx="8.8" cy="17" r="2.2"/>'),
   chevron: svg('<path d="m7 10 5 5 5-5"/>', '#8b9093'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', '#8b9093'),

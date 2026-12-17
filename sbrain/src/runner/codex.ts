@@ -31,8 +31,12 @@ import {
 } from './engine.js';
 import { defaultRoutes, type RouteTarget } from './routes.js';
 
-/** Codex error classes that mean the account has no room now (the lane refused, D-293 `shed`). */
-export const CODEX_SHED_ERRORS: readonly string[] = ['usageLimitExceeded', 'rateLimitExceeded'];
+/**
+ * Codex error classes that mean the account has no room now (the lane refused, D-293 `shed`). `unauthorized` too: a
+ * revoked or signed-out account (a refresh token the server invalidated) is a lane that refuses until it signs in again,
+ * so the step moves to the next rung or waits, instead of burning the job's attempts on it (D-431).
+ */
+export const CODEX_SHED_ERRORS: readonly string[] = ['usageLimitExceeded', 'rateLimitExceeded', 'unauthorized'];
 
 export interface CodexStepOptions {
   /** The configured codex accounts (core/lanes.ts); a step runs on the pick's (StepAuth.account), else the first. */

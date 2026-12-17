@@ -6,7 +6,10 @@
 // the usage windows and the poller; the lane config; the pick (the Writer's ladder: gemini-plan, then gemini-api); the
 // dispatch by lane; and, with SBRAIN_TEST_DATABASE_URL, the meter's rows and the fallover inside one activation.
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +25,7 @@ import { readAgyUsage, startAgyPoller } from '../src/llmproxy/agy-poller.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { pickLane, type PoolLanes } from '../src/llmproxy/pool.js';
 import { runStep, type StepRunSpec } from '../src/orch/support.js';
-import { agyEnv, agyFailure, agyModel, agyPrompt, agyResponseJson, agyUnwrap, AGY_RULE_MAX_BYTES, createAgyStepEngine, type AgyCall } from '../src/runner/agy.js';
+import { agyEnv, agyFailure, agyModel, parseAgyOutcome, agyPrompt, agyResponseJson, agyUnwrap, AGY_RULE_MAX_BYTES, createAgyStepEngine, type AgyCall } from '../src/runner/agy.js';
 import { StepError, type StepAuth, type StepEngine, type StepSpec } from '../src/runner/engine.js';
 import { defaultModels, modelRoute } from '../src/runner/models.js';
 import { createRoutedEngine } from '../src/runner/routes.js';
@@ -136,6 +139,21 @@ describe('the agy step engine (runner/agy.ts)', () => {
     await expect(run('garbage')).rejects.toMatchObject({ code: 'engine' });
     expect(agyFailure('stored credentials are expired or revoked').code).toBe('shed');
     expect(agyFailure('RESOURCE_EXHAUSTED (429)').code).toBe('shed');
+    // Google's transient refusals are the plan lane having no room now: shed too, so the Writer tries the key (D-431).
+    for (const t of ['503 UNAVAILABLE: The model is overloaded due to high demand. Please try again later.', 'HTTP 503',
+      'This model is currently experiencing high demand', '500 INTERNAL: an internal error has occurred']) {
+      expect(agyFailure(t).code, t).toBe('shed');
+    }
+    const outcome = (result: Record<string, unknown> | null, stderr: string): unknown => {
+      try {
+        return parseAgyOutcome({ result, stderr, code: 1, signal: null, timedOut: false, durationMs: 5 }, 'gemini-4-hydrogen-low', false);
+      } catch (err) {
+        return err;
+      }
+    };
+    expect(outcome({ status: 'ERROR', error: '503 UNAVAILABLE' }, '')).toMatchObject({ code: 'shed' });
+    expect(outcome(null, 'error: 503 UNAVAILABLE: high demand\n')).toMatchObject({ code: 'shed' }); // no result, stderr only
+    expect(outcome(null, 'something broke\n')).toMatchObject({ code: 'engine' });
     await expect(createAgyStepEngine({ lane: { ...lane(), bin: join(scratch, 'no-such-agy') } }).run(spec(), AUTH)).rejects.toMatchObject({ code: 'engine' });
     await expect(createAgyStepEngine({ lane: lane() }).run(spec(), { ...AUTH, lane: 'gemini-api' })).rejects.toMatchObject({ code: 'engine' });
     await expect(createAgyStepEngine({ lane: lane() }).run(spec(), { ...AUTH, target: { provider: 'anthropic', model: 'claude-opus-5-5' } }))
@@ -341,7 +359,64 @@ describe.skipIf(!TEST_DB_URL)('the gemini-plan lane against a live database', ()
     expect(built).toEqual([['agy:agy'], []]);
   }, 30_000);
 
-  it('a Writer step refused on the plan runs on the key in the same activation; a plan failure that is not a refusal stands', async () => {
+  it('a Knowledge reading still running when serve stops has its agy child killed: stop closes what the cockpit started', async () => {
+    const { startServe } = await import('../src/serve.js');
+    const { createPairingCode } = await import('../src/cockpit/web/auth.js');
+    const { liveCount } = await import('../src/core/children.js');
+    const dir = fresh('serve-ask');
+    const knowledge = join(dir, 'knowledge');
+    mkdirSync(knowledge);
+    const g = (...a: string[]) => execFileSync('git', ['-C', knowledge, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a]);
+    g('init', '-q');
+    writeFileSync(join(knowledge, 'MEMORY.md'), '# Memory\n\n## Travel\n- The train leaves on Saturday at 9.\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'seed');
+    const free = createServer();
+    await new Promise<void>((r) => free.listen(0, '127.0.0.1', () => r()));
+    const webPort = (free.address() as AddressInfo).port;
+    await new Promise<void>((r) => free.close(() => r()));
+    const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+    const record = join(fresh('rec'), 'r.jsonl');
+    const before = { mode: process.env['AGY_FAKE_MODE'], record: process.env['AGY_FAKE_RECORD'] };
+    process.env['AGY_FAKE_MODE'] = 'hang'; // serve's agy engine passes the parent's AGY_* variables to the child
+    process.env['AGY_FAKE_RECORD'] = record;
+    const served = await startServe({ sql: db.sql, env: 'dev', log: quiet, haltSentinel: join(dir, 'HALT'), dataDir: dir, mirrorsDir: join(dir, 'mirrors'),
+      knowledgeDir: knowledge, stepEngine: () => ({ name: 'none', run: () => Promise.reject(new Error('no model in this test')) }),
+      leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 },
+      agy: { lane: lane(), pollMs: 60_000 }, web: { host: '127.0.0.1', port: webPort, push: false } });
+    let stopped = false;
+    try {
+      const origin = `http://127.0.0.1:${webPort}`;
+      const { code } = await createPairingCode(db.sql, new Date());
+      const paired = await fetch(`${origin}/pair`, { method: 'POST', redirect: 'manual', headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ code, name: 'phone' }) });
+      const cookie = /sb_dev=([A-Za-z0-9_-]{43})/.exec(paired.headers.get('set-cookie') ?? '')?.[1] ?? '';
+      const [d] = await db.sql<{ csrf_token: string }[]>`SELECT csrf_token FROM web_devices ORDER BY created_at DESC LIMIT 1`;
+      const page = await (await fetch(`${origin}/knowledge/ask`, { headers: { Cookie: `sb_dev=${cookie}` } })).text();
+      const nonce = /name="nonce" value="([^"]+)"/.exec(page)?.[1] ?? '';
+      const asked = await fetch(`${origin}/knowledge/ask`, { method: 'POST', redirect: 'manual',
+        headers: { Cookie: `sb_dev=${cookie}`, Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ question: 'When does the train leave?', nonce, _csrf: d?.csrf_token ?? '' }) });
+      expect(asked.status).toBe(303);
+      const end = Date.now() + 10_000;
+      const reading = (): boolean => existsSync(record) && readFileSync(record, 'utf8').split('\n').some((l) => l.includes('stream-json'));
+      while (!reading() && Date.now() < end) await new Promise((r) => setTimeout(r, 30));
+      expect(reading()).toBe(true); // the hanging agy child of the reading runs
+      expect(liveCount()).toBeGreaterThan(0);
+      const t0 = Date.now();
+      await served.stop();
+      stopped = true;
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      expect(liveCount()).toBe(0);
+    } finally {
+      if (!stopped) await served.stop();
+      if (before.mode === undefined) delete process.env['AGY_FAKE_MODE']; else process.env['AGY_FAKE_MODE'] = before.mode;
+      if (before.record === undefined) delete process.env['AGY_FAKE_RECORD']; else process.env['AGY_FAKE_RECORD'] = before.record;
+      killAll();
+    }
+  }, 30_000);
+
+  it('a Writer step refused on the plan, or Google busy there, runs on the key in the same activation; a plan failure that is not a refusal stands', async () => {
     await db.sql`DELETE FROM plan_windows WHERE lane = 'gemini-plan'`;
     const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
       lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' }, geminiPlan: { account: 'default' } } });
@@ -365,5 +440,14 @@ describe.skipIf(!TEST_DB_URL)('the gemini-plan lane against a live database', ()
       { 'gemini-plan': createAgyStepEngine({ lane: lane(), parentEnv: parentEnv({ AGY_FAKE_MODE: 'error' }) }) });
     await expect(runStep({ sql: db.sql, gate, picker }, step(), async (a) => (await failing.run(spec(), a)).output as JsonObject, (o) => o as JsonObject))
       .rejects.toBeInstanceOf(StepError);
+    // Google busy on the plan (503 UNAVAILABLE, high demand): the same activation runs the draft on the key (D-431).
+    const busy: StepEngine = { name: 'agy', run: () => Promise.reject(agyFailure('503 UNAVAILABLE: This model is currently experiencing high demand.')) };
+    const overloaded = createRoutedEngine({ google: gemini }, undefined, { 'gemini-plan': busy });
+    lanes.length = 0;
+    expect(await runStep({ sql: db.sql, gate, picker }, step(), async (a) => {
+      lanes.push(a.lane);
+      return (await overloaded.run(spec(), a)).output as JsonObject;
+    }, (o) => o as JsonObject)).toEqual({ text: 'from the key' });
+    expect(lanes).toEqual(['gemini-plan', 'gemini-api']);
   });
 });

@@ -1,8 +1,107 @@
 # Status
 
-_Last updated: 2026-12-14 (identity resolution, D-414, the web cockpit's Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-17 (the usable MVP, D-427 to D-435: the owner's two workflows, pull mode, quick answers,
+`message_find`, live turns and Stop; branch `usable-mvp`, not deployed). Previous updates: 2026-12-16 (dated state
+across memory and answers, issue #105, D-422 to D-426); 2026-12-14 (identity resolution, D-414; the web cockpit's
+Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405); 2026-12-11 (spec v2;
+the sources and brief changes of D-357 to D-386)._
 
-## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
+## Phase: M0–M4 built (MVP) → spec v2 (2026-12-04) → steps 2, 4, 4b and 5 built; step 3 "Real VPS": the instance is on it, serve stopped → **usable MVP built (D-427 to D-435), not deployed** → its deploy, and the owner's two workflows live (ROADMAP §16)
+
+**In ten lines.**
+1. **What it is.** One `sbrain serve` process and PostgreSQL 18 on the owner's VPS, reached over Tailscale. A main
+   agent and one Lead per project are Claude Code sessions with full tools; the Writer (Gemini) writes every message to
+   a person and the owner sends it from a card; memory is the git folder `knowledge/`, slept on every night.
+2. **What works in the code**, tested on synthetic data, scripted vendors and fakes: Slack, Telegram, Gmail, Calendar,
+   WhatsApp (read only), Bear, OwnTracks and AI exports in; Slack, Telegram and Gmail sends through the outbox, at most
+   once; the Telegram forum and the web cockpit (Ask, Inbox, Threads, Knowledge, Controls); halt within a second.
+3. **New in this step:** pull mode, `message_find` and whole threads, Slack names, a catch-up after an outage, live
+   turns with Stop on the thread page, quick answers on `/quick`, the Knowledge conversation on the live memory,
+   covered history and a first sleep that loses no day (next section).
+4. **What runs where** (the last read of the host before this change [UNVERIFIED since]): on the VPS, the database with
+   the owner's history and a rebuilt memory waiting to be promoted; `sbrain serve` is stopped, so nothing is read live,
+   triaged or sent; the web cockpit runs alone (`sbrain cockpit web`, D-411) on code from before issue #105.
+5. **What is left:** the deploy in the order of the go-live list below, with `autonomy` set to `pull` before serve's first start, then the owner's smoke
+   tests of the two workflows. Neither workflow has run on the real accounts yet.
+
+**Next: deploy the usable MVP and run the two workflows** (the go-live list in the next section). Waiting on the owner
+meanwhile: the Google sign-ins of step 5, a Codex sign-in (the monthly retrospective runs on Codex; a revoked account
+now waits rather than fails, D-431), an off-box backup target, the `time_zone` setting, and the live checks of steps 2,
+4, 4b and 5 below, which the smoke tests of the two workflows partly cover.
+
+### Usable MVP (2026-12-17, D-427 to D-435, migrations 0051 (indexes only) and 0052 (one function), branch `usable-mvp`, not deployed)
+
+The measure is the owner's two workflows (ROADMAP §16): point a project's Lead at a Slack message and have it find the
+thread, propose an answer and work; forward a question in two taps and get an answer in about 5 seconds. And pull, not
+push: no notification about the messages the owner receives. Built and tested on synthetic data, scripted vendors and
+fakes, in eight packages and then four more (the cockpit pages, the Knowledge conversation, the spec) merged together
+with the whole suite green (1,508 tests, then 101 in the crash and halt-drill step), plus `test/seams.mvp.test.ts` across their seams (a Slack sweep's `channel_name` through normalize to
+`message_find` by a first name).
+
+- **Pull mode (D-427).** `autonomy` `pull`: no Q-read of other people's messages, no inbound session for an ask, no
+  heartbeat, background notes logged with reason `pull`. `test/pull.test.ts`, `test/heartbeat.test.ts`.
+- **Finding the message (D-430).** `message_find`, whole threads in `memory_get`, the `<latest>` block, migration
+  0051; Slack `channel_name` and `sbrain source slack titles`; the wide Slack sweep after a hello (30 days back);
+  Telegram peers, seeded cursors and `walk:` rows; the Lead charter and `sbrain project bootstrap <name>`.
+  `test/memory.find.test.ts`, `test/recall.latest.test.ts`, `test/slack.catchup.test.ts`,
+  `test/telegram.catchup.test.ts`, `test/telegram.mtcute.test.ts`, `test/project.bootstrap.test.ts`.
+- **Live turns and Stop (D-434).** Text blocks and labelled tool calls from the driver, `orch/turnlive.ts`, and a Stop
+  that kills the turn, replies "Stopped" and never runs it again. `test/claude.stream.test.ts`, `test/turnlive.test.ts`.
+- **Quick answers (D-428).** The warm process (`harness/warm.ts`), the pool and its preload (`orch/quick.ts`),
+  `latestAsks`, and Send through `gate/quickdraft.ts` and the review card (a SIGKILL at `gate.review.before_send` or
+  `after_send` ends with exactly one action). `test/warm.test.ts`, `test/quick.pool.test.ts`,
+  `test/quick.latest.test.ts`, `test/quick.send.test.ts`.
+- **Memory (D-429, D-433).** `sbrain absorb covered`, the first sleep from the root watermark, a monthly retrospective
+  that no longer holds sleep back, `sbrain absorb sleep`. `test/absorb.covered.test.ts`, `test/sleep.first.test.ts`.
+- **Operations (D-431, D-432).** Codex `unauthorized` and agy's 5xx are `shed`; alerts 1 and 2 are decisions while the
+  brief is off; `deploy.sh` installs the units and the wrapper on every deploy; the backup and the restore test pass
+  the dump as a file; a repeated job deferral is logged once; the crash harness waits for `close` (a CI flake).
+  `test/ops.test.ts`, `test/agy.test.ts`, `test/codex.step.test.ts`, `test/orch.jobs.test.ts`.
+
+**The cockpit pages and the rest (wave 2, merged into the same branch):**
+- **The thread page, live (D-434).** `GET /thread/<id>/live` streams the turn's steps and text, the page swaps its
+  view in place without losing what was typed, Stop, the thread's own review cards inline, and one button per agent
+  or project on Threads. `test/web.live.test.ts`, `test/web.test.ts`.
+- **`/quick` (D-428).** The page, its stream, Copy, Send, a follow-up and Go deeper, its own manifest and the Ask
+  entry first in the navigation; serve's quick pool with its spare, closed at stop. `test/quick.web.test.ts`.
+- **The Knowledge conversation on the live memory (D-435).** `/knowledge/ask` in the cockpit, read at knowledge HEAD
+  on serve's agy engine; serve's stop kills a reading still running. `test/knowledge.conversation.test.ts`,
+  `test/agy.test.ts`.
+- **Telegram sends resolve peers like the sweep (D-430).** The connector and the send share one map of full input
+  peers on the leased client. `test/telegram.mtcute.test.ts`.
+- **Forget reaches quick answers (D-428, MEMORY §8.8).** Migration 0052 `forget_quick_answers`; the pool and the
+  Knowledge conversations drop what they hold after a forget. `test/forget.test.ts`, `test/quick.pool.test.ts`.
+
+**Go-live order** (each step checked before the next; `deploy/README.md` has the commands):
+1. Back up. Drop the review cards still waiting from before (a newer message would redraft and push them).
+2. Stop the standalone cockpit, then `deploy.sh --ref <ref> --no-restart`, `<ref>` pushed first (the host pulls it;
+   the owner's call, as the repository is public): migrations 0050 to 0052 (0052 is the function every forget calls),
+   the units and the wrapper. Serve stays stopped.
+3. `sbrain settings set autonomy '"pull"'`, and `time_zone`.
+4. With serve stopped: promote the rebuilt memory, then `sbrain absorb covered --sources … --by <commit> --dry-run`,
+   then the same without `--dry-run`.
+5. `sbrain halt`, then start serve: under the halt only normalize, route and Telegram replies run, so the connectors
+   catch up quietly. Check that agents' notes written before the switch become `log` with reason `pull`; if one is
+   delivered instead, stop serve.
+6. When the raw counts stop growing, `sbrain resume --confirm`. Check: no heartbeat row, no `inbound` job, Q-reads of
+   the owner's messages only. Then `systemctl enable sbrain`.
+7. `sbrain source slack titles`; `sbrain absorb sleep`; `sbrain project bootstrap <name>` for each project, one at a
+   time, the owner reading each `PROJECT.md`.
+8. Smoke tests. Workflow 1 from the phone: Threads, a Lead, "look at what <person> said on slack": progress within
+   seconds, the right thread quoted, a card inline, Edit, Stop. Workflow 2: `/quick`, tap a message, then dictate a
+   question; time to the first word and to the end (the first question after a resume is cold: serve started under the
+   halt warms no spare, so measure from the second); one Send, on the owner's own conversation only; a halt drill that
+   kills the warm processes within a second, after which nothing is warm until the next question.
+
+[UNVERIFIED] Everything on the real accounts: the time to a quick answer and the cost of warming a spare; the
+stream-json shapes on the pinned Claude CLI 2.1.332 (seen on 2.1.352); the cost of migration 0051's indexes and of the
+notifier's per-tick lookup on the live data; the Slack fields against the real API; the cause of the Telegram sweep
+failures; `deploy.sh`'s new steps on the host; a Lead calling `message_find` on its own. Known gap: `sbrain absorb
+sleep` can race the nightly tick by a few milliseconds. Closed after the review: an inbound job queued before the
+switch to pull no longer runs a session unless the owner started it, and the halt's list of stopped items names only
+those; Telegram seeds a cursor only from history rows; a thread turn's card is logged, not pushed.
+
+**Reading the history below.**
 
 > **2026-12-04, owner pivot (D-239 to D-246).** The system is efficiency first, not security first: agents have
 > every capability the owner has (full tools, root-level access, credentials, the payment card), act without approval
@@ -21,10 +120,6 @@ _Last updated: 2026-12-14 (identity resolution, D-414, the web cockpit's Knowled
 > **2026-12-08, step 4b (D-325 to D-352).** One **main agent** replaces the CoS session, Lead Pro and Lead Perso;
 > Project Leads stay. The sections on steps 2 and 4 below describe cases, consults and the CoS as they were built
 > then; step 4b deleted them.
-
-**Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
-provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
-there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
 ### Dated state across memory and answers (2026-12-16, issue #105, D-422 to D-425, migration 0050)
 

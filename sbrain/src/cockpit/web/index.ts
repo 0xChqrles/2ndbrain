@@ -8,8 +8,11 @@ import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import type { GateDeps } from '../../gate/gateway.js';
 import type { Notifier, OwnerTurnPort } from '../../orch/ports.js';
+import type { TurnLive } from '../../orch/turnlive.js';
 import { pushAll, webPushNotifier } from './fanout.js';
 import { createPushSender, loadOrCreateVapid, type PushSender } from './push.js';
+import type { KnowledgeAskPort } from './knowledge/index.js';
+import type { QuickWeb } from './quick.js';
 import { createWebServer } from './server.js';
 
 export interface WebOptions {
@@ -55,12 +58,13 @@ export interface WebHandle {
 }
 
 export async function startWeb(o: WebOptions & { sql: Sql; gate: GateDeps; now: () => Date; dataDir: string; haltSentinel: string;
-  killAll?: () => number; log?: Logger; knowledgeDir?: string | null }): Promise<WebHandle> {
+  killAll?: () => number; log?: Logger; knowledgeDir?: string | null; turnLive?: TurnLive | null; quick?: QuickWeb | null;
+  knowledgeAsk?: KnowledgeAskPort | null }): Promise<WebHandle> {
   const keys = o.push === false ? null : loadOrCreateVapid(join(o.dataDir, 'web', 'vapid.json'));
   const subject = o.pushSubject ?? (o.publicUrl?.startsWith('https://') ? o.publicUrl : 'mailto:owner@sbrain.invalid');
   const push = keys ? createPushSender({ keys, subject, now: o.now, ...(o.fetch ? { fetch: o.fetch } : {}) }) : null;
   const server: Server = createWebServer({ sql: o.sql, gate: o.gate, now: o.now, haltSentinel: o.haltSentinel,
-    pushPublicKey: keys?.publicKey ?? null, knowledgeDir: o.knowledgeDir ?? null, dataDir: o.dataDir, publicUrl: o.publicUrl ?? null, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
+    pushPublicKey: keys?.publicKey ?? null, knowledgeDir: o.knowledgeDir ?? null, dataDir: o.dataDir, publicUrl: o.publicUrl ?? null, turnLive: o.turnLive ?? null, quick: o.quick ?? null, knowledgeAsk: o.knowledgeAsk ?? null, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(o.port, o.host, () => {

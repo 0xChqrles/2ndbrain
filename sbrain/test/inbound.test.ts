@@ -220,6 +220,11 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await drain();
     expect(runs).toHaveLength(1); // never run again
+    // Pull mode (D-427): an item the owner did not start is not pushed to them; back in push, it is listed.
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('autonomy', '"pull"')`;
+    expect(await stoppedByHalt(deps)).toBe(0);
+    expect(await db.sql`SELECT 1 FROM notifications WHERE dedup_key LIKE 'inbound-stopped:%'`).toEqual([]);
+    await db.sql`DELETE FROM owner_settings WHERE key = 'autonomy'`;
     expect(await stoppedByHalt(deps)).toBe(1);
     expect(await stoppedByHalt(deps)).toBe(0); // listed once
     const [n] = await db.sql<{ kind: string; body: { what: string; text: string; items: string[] } }[]>`

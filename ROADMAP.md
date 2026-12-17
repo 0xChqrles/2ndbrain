@@ -28,6 +28,21 @@ key, run on the real VPS.
 
 ## 16. Roadmap
 
+**What "usable" means (the owner, 2026-12-17).** The system is usable when two workflows work on the owner's own
+instance, on the real accounts, from a phone or a laptop:
+
+1. **Start an agent on a project and point it at a message.** The owner opens a conversation with a project's Lead on
+   the VPS and says "look at what X said on Slack". The agent finds the message and its whole thread, proposes an
+   answer if one is needed (written by the Writer in the owner's style, on a card the owner sends, edits or drops), then
+   works, plans or discusses, as the owner asks. The owner sees the turn as it runs and can stop it.
+2. **Forward a question and get an answer in about 5 seconds.** Two taps on a message the owner received, or a question
+   typed or dictated, also one someone asked in person: the answer comes in the owner's voice, to copy or to send with
+   one more tap.
+
+**Pull, not push.** No notification about the messages the owner receives: agents act when the owner asks them
+(`autonomy` `pull`, D-427). The system's own failures still reach the owner (D-432). Every step's done-when below
+comes second to these two workflows until they pass the owner's smoke tests.
+
 Ordered steps. Each one is usable on its own and ends with something the owner uses that day. Efforts are
 [ASSUMPTION] with Claude Code implementing.
 
@@ -43,7 +58,7 @@ Ordered steps. Each one is usable on its own and ends with something the owner u
 | 7 | **Initiative and retrieval** (1–2 weeks) | pgvector + pg_textsearch + RRF behind `memory_search`; auto-confirmation rules (D-245); agent-written skills; the full heartbeat digest; self-scheduled wake-ups; owner routines in plain language; the "possibly forgotten" brief section. Moved to step 4b and built there: the scope boost (D-336), the shared memory folder (`knowledge/`, auto-memory off, D-337) and the curator (D-346) | the main agent raises something the owner forgot, unprompted, and stays silent when the digest is empty |
 | 8 | **More hands** | Enable Banking for bank accounts; an MCP aggregator (Composio or Pipedream) for the long tail of apps | the main agent triages every channel |
 | 9 | **Missions at full power** | ultracode on; non-code missions for the main agent (compare, buy, book, cancel); cross-vendor review on every code mission | the main agent completes an errand end to end; a code mission lands a PR reviewed by the other vendor |
-| 10 | **Later** | WhatsApp sending, and the agents' own number (the owner's existing Baileys number, one group per agent; the owner's account is read since D-368) and other networks through bridges; the Mac as a node (`imsg`, real Chrome) (D-248); voice (Twilio FR number + ElevenLabs or Vapi EU) and meetings (transcript import first); remote workers; spec and decision-log cleanup of v1.1 leftovers | as the owner's use asks |
+| 10 | **Later** | WhatsApp sending, and the agents' own number (the owner's existing Baileys number, one group per agent; the owner's account is read since D-368) and other networks through bridges; the Mac as a node (`imsg`, real Chrome) (D-248); voice (Twilio FR number + ElevenLabs or Vapi EU) and meetings (transcript import first); remote workers; spec and decision-log cleanup of v1.1 leftovers; **Linear tickets created by agents** in the owner's workspace for the work they find (an idea, not designed; the owner moved their tasks to Linear, D-371) | as the owner's use asks |
 
 *Step 2 as built (2026-12-05, D-249 to D-284, `docs/plans/step2-unblock.md`; merged in PR #82 on 2026-12-07):*
 everything in its row is in the code and tested against mocks and recorded fixtures; there were no RLS policies to
@@ -98,6 +113,18 @@ by the owner. The owner's personal number is linked as a companion device throug
 `sbrain/sidecars/whatsapp`) and read: one-to-one and group chats, history at the first link (absorbed), live messages
 triaged like Telegram; nothing is ever sent. Tested with `go test` and against a fake sidecar; linking and reading a
 real account are the owner's live checks in `STATUS.md` [UNVERIFIED]. Sending stays step 10, behind a new decision.
+
+*The usable MVP as built (2026-12-17, D-427 to D-435, branch `usable-mvp`, migrations 0051 and 0052, not deployed):* the parts of
+the two workflows above. Pull mode (D-427). `message_find`, whole threads in `memory_get`, a `<latest>` block for a
+person the owner names, Slack conversation names and a catch-up after an outage on Slack and Telegram (D-430), with a
+Lead charter that uses them and `sbrain project bootstrap` for each project's `PROJECT.md`. Live turns and Stop
+(D-434). Quick answers from a warm Claude session, sent only on the owner's tap (D-428). For the memory: history an
+offline rebuild covered marked absorbed (D-429), and a first sleep that loses no day (D-433). For operations: refusals
+classified (D-431), alerts that reach the owner with no brief (D-432), units installed on every deploy, and a restore
+test that works on a large dump. In the cockpit: the thread page follows a turn live with Stop and its review cards
+inline (D-434), `/quick` (D-428), and the Knowledge conversation on the live memory (D-435). Tested on synthetic data,
+scripted vendors and fakes. Its done-when is the two workflows on the owner's instance, the smoke tests listed in
+`STATUS.md` [UNVERIFIED].
 
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.

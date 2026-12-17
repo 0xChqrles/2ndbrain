@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Db, Sql } from '../../core/db.js';
 import { insertAttachments, prepareAttachments, type AttachmentOptions, type PreparedAttachment } from '../attachments.js';
 import { slackAttachmentRefs, type SlackFileDownloader } from './files.js';
+import { tsToDate } from './normalize.js';
 import { compareTs, externalId, RawSlack, SlackMessage, SlackMessageEvent, type ChannelType } from './raw.js';
 import type { SlackConversation, SlackWebApi } from './web.js';
 
@@ -23,6 +24,30 @@ export interface SlackSource {
   /** Looks up authors' display names (the connector sets it over users.info, with a cache; D-284 (12)). */
   userEmails?: ReadonlyMap<string, string>;
   userNames?: (userIds: readonly string[]) => Promise<Record<string, string>>;
+  /**
+   * Conversation names by channel id (D-430), for `channel_name` on the raw rows: the connector sets the map, every
+   * sweep fills it from users.conversations, and live events read it. Absent: sweeps still name their rows.
+   */
+  conversationNames?: Map<string, string>;
+}
+
+/**
+ * A conversation's name (D-430): a channel's own; for a DM or group DM, the other members' display names (the
+ * source's userNames lookup, members from conversations.members). A DM's name is looked up once per process (it
+ * is cached in `conversationNames`); a channel's is read on every sweep, so a rename shows. Null when unknown; a
+ * failed lookup is no name, never a failed sweep.
+ */
+export async function conversationName(src: SlackSource, web: SlackWebApi, conv: SlackConversation): Promise<string | null> {
+  if (conv.type === 'channel' || conv.type === 'group') return conv.name ?? null;
+  const cached = src.conversationNames?.get(conv.id);
+  if (cached !== undefined) return cached;
+  if (!src.userNames) return null;
+  const ids = conv.type === 'im' ? (conv.user ? [conv.user] : []) : ((await web.members?.(conv.id).catch(() => [])) ?? []);
+  const others = [...new Set(ids)].filter((u) => u !== src.ownerUserId);
+  if (others.length === 0) return null;
+  const names = await src.userNames(others).catch((): Record<string, string> => ({}));
+  const known = others.flatMap((id) => (names[id] ? [names[id]] : []));
+  return known.length > 0 ? known.join(', ').slice(0, 200) : null;
 }
 
 /** The raw row with its authors' display names (other than the owner), when the source can look them up. */
@@ -106,8 +131,11 @@ export async function ingestEvent(sql: Sql, src: SlackSource, payload: unknown, 
   if (!ev.success) return 'ignored';
   const channelType = ev.data.channel_type ?? null;
   if (channelType === null) return 'ignored';
+  // The name the last sweep listed (D-430); a conversation no sweep has listed yet stays unnamed until the next one.
+  const name = src.conversationNames?.get(ev.data.channel);
   const raw = await withNames(src, RawSlack.parse({ v: 1, via: 'events', team_id: src.teamId, owner_user_id: src.ownerUserId,
-    team_url: src.teamUrl, channel: ev.data.channel, channel_type: channelType, event_id: cb.data.event_id, message: ev.data }));
+    team_url: src.teamUrl, channel: ev.data.channel, channel_type: channelType, event_id: cb.data.event_id, message: ev.data,
+    ...(name ? { channel_name: name } : {}) }));
   const prepared = await prepareFiles(sql, src, raw, files);
   const stored = prepared === null ? await insertRaw(sql, src, raw) : await sql.begin((tx) => insertRaw(tx, src, raw, prepared));
   return stored ? 'stored' : 'duplicate';
@@ -117,8 +145,23 @@ export function cursorKey(channel: string): string {
   return `ts:${channel}`;
 }
 
+/**
+ * How far before a conversation's cursor a wide sweep looks for thread roots with new replies (D-430): 30 days
+ * [ASSUMPTION]. A correctness window, not a limit on any agent's work (D-315): a reply posted while the connector was
+ * down, to a root older than the cursor, is only in conversations.replies, so the sweep must find its root first.
+ */
+export const THREAD_LOOKBACK_MS = 30 * 86_400_000;
+
 export interface SweepOptions {
   now: Date;
+  /**
+   * Also reads the replies posted after the cursor to roots up to `threadLookbackMs` before it (D-430). The connector
+   * sets it on the sweep after a Socket Mode hello, the one that recovers a gap; the 15-minute sweeps run while the
+   * socket is up and leave it off, so the extra history pages are read once per (re)connect.
+   */
+  wide?: boolean;
+  /** The wide sweep's window before the cursor (default THREAD_LOOKBACK_MS). */
+  threadLookbackMs?: number;
   /** How far back the first sweep of a conversation reaches; absent (the default since D-321): the whole history. */
   backfillMs?: number;
   /** Download files on the swept messages (D-128). */
@@ -137,7 +180,8 @@ export interface SweepResult {
  * History reconciliation (§7.1: push is only a latency optimization). For each conversation the owner is in,
  * fetches everything after its `ts` cursor, plus the replies of threads active in that window, stores them, and
  * advances the cursor in the same transaction. Live events never move the cursor, so a gap while the socket was
- * down is always swept. Known limit: a reply to a thread whose root predates the cursor is only seen live.
+ * down is always swept. A reply to a thread whose root predates the cursor is in no history page: the wide sweep
+ * after a (re)connect finds those roots in the window before the cursor (`wide`, D-430).
  */
 export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi, opts: SweepOptions): Promise<SweepResult> {
   const result: SweepResult = { conversations: 0, stored: 0, duplicates: 0, incomplete: [] };
@@ -149,7 +193,8 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
     for (const conv of page.conversations) {
       result.conversations++;
       try {
-        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, opts.files);
+        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, opts.files,
+          opts.wide === true ? opts.threadLookbackMs ?? THREAD_LOOKBACK_MS : null);
         result.stored += r.stored;
         result.duplicates += r.duplicates;
       } catch {
@@ -161,23 +206,31 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
 }
 
 async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, conv: SlackConversation,
-  fallbackOldest: string, files: SlackFiles | undefined): Promise<{ stored: number; duplicates: number }> {
+  fallbackOldest: string, files: SlackFiles | undefined, lookbackMs: number | null): Promise<{ stored: number; duplicates: number }> {
   const [cur] = await sql<{ value: string }[]>`
     SELECT value FROM source_cursors WHERE source_id = ${src.id} AND cursor_key = ${cursorKey(conv.id)}`;
   const oldest = cur?.value ?? fallbackOldest;
+  // A wide sweep reads history from before the cursor, but only to find roots: what is at or before the cursor was
+  // stored by an earlier sweep, and only the replies after the cursor are fetched from those roots.
+  const from = cur && lookbackMs !== null ? toTs(new Date(Math.max(0, tsToDate(cur.value).getTime() - lookbackMs))) : oldest;
+  const name = await conversationName(src, web, conv);
+  if (name !== null) src.conversationNames?.set(conv.id, name);
 
   const messages: SlackMessage[] = [];
+  const roots: SlackMessage[] = [];
   // No page cap (D-321): every page until Slack has no next cursor.
   for (let c: string | null = null, first = true; first || c !== null; first = false) {
-    const page: { messages: unknown[]; next: string | null } = await web.history(conv.id, oldest, c);
+    const page: { messages: unknown[]; next: string | null } = await web.history(conv.id, from, c);
     c = page.next;
     for (const m of page.messages) {
       const parsed = SlackMessage.safeParse(m);
-      if (parsed.success) messages.push(parsed.data);
+      if (!parsed.success) continue;
+      if (compareTs(parsed.data.ts, oldest) > 0) messages.push(parsed.data);
+      else roots.push(parsed.data);
     }
   }
-  // Threads with activity in the window: their replies are not in conversations.history.
-  const threads = messages.filter((m) => m.thread_ts === m.ts && compareTs(String(m['latest_reply'] ?? m.ts), oldest) > 0);
+  // Threads with replies after the cursor: their replies are not in conversations.history.
+  const threads = [...messages, ...roots].filter((m) => m.thread_ts === m.ts && compareTs(String(m['latest_reply'] ?? m.ts), oldest) > 0);
   for (const t of threads) {
     for (let c: string | null = null, first = true; first || c !== null; first = false) {
       const page: { messages: unknown[]; next: string | null } = await web.replies(conv.id, t.ts, oldest, c);
@@ -192,7 +245,8 @@ async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, c
   const raws: RawSlack[] = [];
   for (const m of messages) {
     raws.push(await withNames(src, RawSlack.parse({ v: 1, via: 'history', team_id: src.teamId, owner_user_id: src.ownerUserId,
-      team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m })));
+      team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m,
+      ...(name !== null ? { channel_name: name } : {}) })));
   }
   const prepared: (PreparedAttachment[] | null)[] = [];
   for (const raw of raws) prepared.push(await prepareFiles(sql, src, raw, files));

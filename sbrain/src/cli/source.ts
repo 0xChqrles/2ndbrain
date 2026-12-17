@@ -5,6 +5,7 @@
 //                     --domain work|personal [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
 //   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
+//   sbrain source slack titles                                         names the Slack conversations (D-430)
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
 //   sbrain route clear <conversation>                                  back to the source's default, unmuted
 //   sbrain route list
@@ -14,6 +15,11 @@ import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
 import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
+import { withNameLookups } from '../conn/slack/connector.js';
+import { conversationName } from '../conn/slack/ingest.js';
+import { slackConversationTitle } from '../conn/slack/raw.js';
+import type { SlackConversation, SlackWebApi } from '../conn/slack/web.js';
+import { upsertConversationTitles, type ConversationTitle } from '../orch/conversations.js';
 import { listConversationRoutes, resolveRouteTarget, setConversationRoute } from '../orch/routing.js';
 import { CONVERSATION_KEY } from './settings.js';
 
@@ -21,8 +27,12 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
                          [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
        sbrain source list
        sbrain source note <id> [<text> | --clear]
+       sbrain source slack titles
   note: what you want the agents reading the source to know about it, in your words (who else used the account, what
   to take with a grain of salt); without <text> it prints the note, --clear removes it (D-372).
+  slack titles: names every Slack conversation you are in (#channel, or the people of a DM) on its conversation
+  entity, from one users.conversations pass with the slack-user-token credential. Run it again at will: nothing
+  changes twice, and a conversation's route is kept (D-430).
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
@@ -55,8 +65,20 @@ interface Io {
 export async function runSource(argv: readonly string[], sql: Sql, io: Io,
   opts: { slackAuth?: () => Promise<{ teamId: string; userId: string }>;
     /** The address of a Google sign-in label, or null when there is none (D-364). */
-    googleSignIn?: (label: string) => Promise<string | null> } = {}): Promise<number> {
+    googleSignIn?: (label: string) => Promise<string | null>;
+    /** The Slack Web API on the instance's user token (`source slack titles`). */
+    slackWeb?: () => Promise<SlackWebApi> } = {}): Promise<number> {
   const [sub, ...rest] = argv;
+  if (sub === 'slack') {
+    if (rest.length !== 1 || rest[0] !== 'titles' || !opts.slackWeb) {
+      io.err(SOURCE_USAGE);
+      return 64;
+    }
+    const r = await slackTitles(sql, await opts.slackWeb());
+    io.out(`slack titles: ${r.conversations} conversations, ${r.created} created, ${r.updated} updated, ${r.unchanged} unchanged`
+      + `${r.unnamed ? `, ${r.unnamed} without a name` : ''}`);
+    return 0;
+  }
   if (sub === 'list') {
     const rows = await listSources(sql);
     for (const r of rows) {
@@ -182,6 +204,31 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       : ` A running serve --connectors starts it within 30 s`
         + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`));
   return 0;
+}
+
+/**
+ * The backfill of Slack conversation titles (D-430): one users.conversations pass, a DM named after its other members
+ * (users.info, conversations.members), each title upserted on the conversation entity through orch. Raw rows and
+ * event stages are not rewritten; new rows carry `channel_name` from the connector.
+ */
+export async function slackTitles(sql: Sql, web: SlackWebApi)
+  : Promise<{ conversations: number; created: number; updated: number; unchanged: number; unnamed: number }> {
+  const auth = await web.authTest();
+  const src = withNameLookups({ id: 'slack-titles', account: `${auth.teamId}/${auth.userId}`, teamId: auth.teamId,
+    ownerUserId: auth.userId, teamUrl: auth.url }, web);
+  const rows: ConversationTitle[] = [];
+  let conversations = 0, unnamed = 0;
+  for (let cursor: string | null = null, first = true; first || cursor !== null; first = false) {
+    const page: { conversations: SlackConversation[]; next: string | null } = await web.listConversations(cursor);
+    cursor = page.next;
+    for (const conv of page.conversations) {
+      conversations++;
+      const name = await conversationName(src, web, conv);
+      if (name === null) unnamed++;
+      else rows.push({ key: `slack:${auth.teamId}:${conv.id}`, title: slackConversationTitle(conv.type, name), type: conv.type });
+    }
+  }
+  return { conversations, unnamed, ...(await upsertConversationTitles(sql, rows)) };
 }
 
 /** Validates the CLI's strings into an AddSourceInput, or returns what is wrong. */

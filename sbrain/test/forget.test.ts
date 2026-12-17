@@ -199,13 +199,35 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // match, lower-cased over the metadata columns), the mission and its other events stay.
     await db.sql`INSERT INTO mission_events (run_id, seq, mission_id, kind, item_type, tool, at)
       VALUES (${otherRun}, 3, ${other?.id ?? ''}, 'tool_call', 'mcpToolCall', ${`mcp__Deliver the ${MARK.toUpperCase()} work__x`}, now())`;
+    // Quick answers (D-428): one run each, trigger `quick` and a fresh ref; the message answered is in the manifest. The
+    // answer to the forgotten message loses its text and question though neither shows the marker; others lose theirs
+    // when the question or the text copies it; an answer to another message that copies nothing stays.
+    const quickRun = async (eventId: string | null, question: string, text: string): Promise<string> => {
+      const [r] = await db.sql<{ id: string }[]>`
+        INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
+        VALUES ('main', 'step', 'quick', uuidv7(), uuidv7(), 'x',
+                ${db.sql.json({ event_id: eventId, question, recalled: [], seen_at: null })}, 'ok', ${db.sql.json({ text })})
+        RETURNING id::text`;
+      return r?.id ?? '';
+    };
+    const otherEvent = '00000000-0000-7000-8000-00000000a5a5'; // another message's id: not in the forget's scope
+    const quickOf = await quickRun(ev, 'Write my reply to this message, as I would send it.', 'Friday works for us.');
+    const quickAsked = await quickRun(null, `What do I say to "${ASK}"?`, 'Say yes, Friday.');
+    const quickQuoted = await quickRun(null, 'What did Alex ask?', `Alex asked: ${ASK_QUOTE}`);
+    const quickOther = await quickRun(otherEvent, 'Is the README done?', 'Yes, tidied.');
     const before = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
     expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief', 'missions.review']));
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
     expect(r.counts).toMatchObject({ events: 1, raw: 1, proposals: 2, commitments: 1, heartbeats: 1, missions: 1,
-      mission_events: 5 });
+      mission_events: 5, quick_answers: 3 });
+    expect(await db.sql`SELECT id::text, output->>'text' AS text, context_manifest->>'question' AS question, context_manifest->>'event_id' AS event
+      FROM runs WHERE id IN (${quickOf}, ${quickAsked}, ${quickQuoted}, ${quickOther}) ORDER BY id`).toEqual([
+      { id: quickOf, text: null, question: '[forgotten]', event: ev },
+      { id: quickAsked, text: null, question: '[forgotten]', event: null },
+      { id: quickQuoted, text: null, question: '[forgotten]', event: null },
+      { id: quickOther, text: 'Yes, tidied.', question: 'Is the README done?', event: otherEvent }]);
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
     expect((await db.sql`SELECT seq FROM mission_events WHERE run_id = ${otherRun} ORDER BY seq`).map((e) => e['seq'])).toEqual([1, 2]);

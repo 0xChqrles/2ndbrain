@@ -19,6 +19,8 @@ export interface SlackConnectorDeps {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   sweepEveryMs?: number; // default 15 min
   backfillMs?: number;
+  /** The wide sweep's thread window before each cursor (default THREAD_LOOKBACK_MS, D-430). */
+  threadLookbackMs?: number;
   /** Attachment download (D-128); omitted, files are not recorded. */
   files?: SlackFiles;
 }
@@ -29,49 +31,40 @@ export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void>
   const sleep = deps.sleep ?? abortableSleep;
   const auth = await deps.web.authTest();
   const src = await loadSlackSource(deps.sql, deps.sourceId, auth);
-  const lookup = deps.web.userName?.bind(deps.web);
-  if (lookup) {
-    // Authors' display names for the raw rows (D-284 (12)): one users.info per user per process, a failure is no name.
-    const names = new Map<string, string | null>();
-    const emails = new Map<string, string>();
-    src.userEmails = emails;
-    src.userNames = async (ids) => {
-      const out: Record<string, string> = {};
-      for (const id of ids) {
-        if (!names.has(id)) names.set(id, await lookup(id, (email) => emails.set(id, email)).catch(() => null));
-        const n = names.get(id);
-        if (n) out[id] = n;
-      }
-      return out;
-    };
-  }
+  withNameLookups(src, deps.web);
   deps.log.info('slack connector starting', { source: src.id });
 
-  // One sweep at a time; a request during a sweep runs one more right after it.
+  // One sweep at a time; a request during a sweep runs one more right after it, wide if any request was (D-430).
   let sweeping: Promise<void> | null = null;
   let again = false;
-  const sweep = (): void => {
+  let againWide = false;
+  const sweep = (wide: boolean): void => {
     if (sweeping) {
       again = true;
+      againWide ||= wide;
       return;
     }
     sweeping = (async () => {
+      let w = wide;
       do {
         again = false;
         try {
           const r = await sweepHistory(deps.sql, src, deps.web, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}),
-            ...(deps.files ? { files: deps.files } : {}) });
-          deps.log.info('slack sweep', { conversations: r.conversations, stored: r.stored, duplicates: r.duplicates,
+            ...(deps.files ? { files: deps.files } : {}), ...(w ? { wide: true } : {}),
+            ...(deps.threadLookbackMs !== undefined ? { threadLookbackMs: deps.threadLookbackMs } : {}) });
+          deps.log.info('slack sweep', { wide: w, conversations: r.conversations, stored: r.stored, duplicates: r.duplicates,
             incomplete: r.incomplete.length });
         } catch (err) {
           deps.log.warn('slack sweep failed', { error: errName(err) });
         }
+        w = againWide;
+        againWide = false;
       } while (again && !deps.signal.aborted);
       sweeping = null;
     })();
   };
 
-  const timer = setInterval(sweep, deps.sweepEveryMs ?? 15 * 60_000);
+  const timer = setInterval(() => sweep(false), deps.sweepEveryMs ?? 15 * 60_000);
   try {
     let backoff = 1_000;
     while (!deps.signal.aborted) {
@@ -91,7 +84,7 @@ export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void>
 }
 
 /** Opens one Socket Mode connection and resolves when it closes, is told to disconnect, or the signal aborts. */
-async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: () => void): Promise<void> {
+async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: (wide: boolean) => void): Promise<void> {
   const url = await deps.web.openSocketUrl();
   let conn: SocketConn | null = null;
   let finish: () => void = () => {};
@@ -107,7 +100,7 @@ async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: 
         onEvent: async (payload) => {
           await ingestEvent(deps.sql, src, payload, deps.files);
         },
-        onHello: sweep, // gap recovery after every (re)connect
+        onHello: () => sweep(true), // gap recovery after every (re)connect: the wide sweep (D-430)
         onDisconnect: () => {
           conn?.close();
           finish();
@@ -130,6 +123,30 @@ async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: 
   } finally {
     deps.signal.removeEventListener('abort', onAbort);
   }
+}
+
+/**
+ * Sets the source's name lookups: authors' display names for the raw rows (D-284 (12)), one users.info per user per
+ * process, a failure is no name; and the conversation names map the sweeps fill and live events read (D-430). Also
+ * used by `sbrain source slack titles`.
+ */
+export function withNameLookups(src: SlackSource, web: SlackWebApi): SlackSource {
+  src.conversationNames ??= new Map();
+  const lookup = web.userName?.bind(web);
+  if (!lookup) return src;
+  const names = new Map<string, string | null>();
+  const emails = new Map<string, string>();
+  src.userEmails = emails;
+  src.userNames = async (ids) => {
+    const out: Record<string, string> = {};
+    for (const id of ids) {
+      if (!names.has(id)) names.set(id, await lookup(id, (email) => emails.set(id, email)).catch(() => null));
+      const n = names.get(id);
+      if (n) out[id] = n;
+    }
+    return out;
+  };
+  return src;
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {

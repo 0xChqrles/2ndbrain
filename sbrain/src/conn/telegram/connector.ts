@@ -6,7 +6,9 @@
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import type { TelegramApi } from './api.js';
-import { loadTelegramSource, storeItems, sweepDifference, sweepHistory } from './ingest.js';
+import { errName, loadTelegramSource, storeItems, sweepDifference, sweepHistory } from './ingest.js';
+
+export { errName };
 
 export interface TelegramConnectorDeps {
   sql: Sql;
@@ -65,9 +67,12 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
       lastStart = Date.now();
       try {
         const d = await sweepDifference(deps.sql, src, deps.api);
-        const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), signal: deps.signal, ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+        const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), signal: deps.signal, log: deps.log,
+          ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+        // Why chats ended incomplete, by error class only (D-430): the live run says what to fix.
         deps.log.info('telegram sweep', { difference_pages: d.pages, chats: h.chats, stored: d.stored + h.stored,
-          duplicates: d.duplicates + h.duplicates, incomplete: h.incomplete.length });
+          duplicates: d.duplicates + h.duplicates, incomplete: h.incomplete.length,
+          errors: Object.entries(h.errors).map(([k, n]) => `${k}=${n}`).join(' ') });
       } catch (err) {
         deps.log.warn('telegram sweep failed', { error: errName(err) });
       }
@@ -102,11 +107,4 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
     await (sweeping ?? Promise.resolve());
     await chain;
   }
-}
-
-/** An error's class (and Telegram's error code, mtcute's RpcError `text`), never its message: it can quote content. */
-export function errName(err: unknown): string {
-  if (!(err instanceof Error)) return 'error';
-  const code = (err as { text?: unknown }).text;
-  return typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? `${err.name}:${code}` : err.name;
 }

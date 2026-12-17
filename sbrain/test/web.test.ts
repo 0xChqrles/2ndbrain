@@ -298,8 +298,10 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
       .toBe(`/thread/${threadId}?n=sent`);
     const waiting = await call('GET', `/thread/${threadId}`);
-    expect(waiting.body).toMatch(/pl:runtime is answering/);
-    expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);
+    // Waiting: the live view says so; no meta refresh wipes what the owner types (D-434: the page's script follows the turn).
+    expect(waiting.body).toMatch(/<section class="turn" id="turn" data-agent="runtime · project Lead">/);
+    expect(waiting.body).toContain('Sent. runtime · project Lead starts in a moment.');
+    expect(waiting.body).not.toMatch(/http-equiv="refresh"/);
 
     const handlers = { 'lead.turn': async (j: { payload: Record<string, unknown> }) => {
       await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, String(j.payload['thread_id']), String(j.payload['message_id']));
@@ -318,7 +320,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const view = (await call('GET', `/thread/${threadId}`)).body;
     expect(view).toContain('<code>scheduler/strategy.ts</code>');
     expect(view).toContain('&lt;img src=x onerror=alert(1)&gt;');
-    expect(view).not.toMatch(/pl:runtime is answering/);
+    expect(view).toMatch(/<section class="turn" id="turn" data-agent="runtime · project Lead" hidden>/);
     // A re-run of the job changes nothing.
     const [m] = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author = 'owner'`;
     await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, threadId, m!.id);

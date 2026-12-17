@@ -195,12 +195,24 @@ export interface OwnerTurnInput {
    * only ever one that lives on this lane: orch passes null when the thread's session lives on another one.
    */
   lane?: ClaudeLane;
+  /**
+   * The owner's Stop (orch/turnlive.ts, D-434): aborted, the turn's session is killed (its whole process tree) and the
+   * turn fails; orch then tells the owner it stopped and never runs it again. Absent: no Stop.
+   */
+  signal?: AbortSignal;
+  /** The turn's live view (D-434): the agent's text blocks and tool calls as they happen. Never stored. */
+  onEvent?: (e: Exclude<import('./turnlive.js').LiveEvent, { kind: 'done' }>) => void;
 }
 
 /** One agent turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it on the host. */
 export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
+  /**
+   * The running turns' live views and Stop (orch/turnlive.ts, D-434), shared with the cockpit that shows them: orch
+   * starts one per turn. Absent: turns run with no live view and no Stop.
+   */
+  live?: import('./turnlive.js').TurnLive;
   /**
    * `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). `touched`: the absolute
    * paths the turn's file edits named (harness/driver.ts DriverTurnResult), for its knowledge commit (D-342).

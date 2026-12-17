@@ -146,12 +146,19 @@ export interface AgyOutcome {
 /** agy's own text for a refused lane: not signed in, or the plan's quota (D-293 `shed`). */
 const AGY_SHED = /authenticat|sign in|log in|logged in|credentials are expired|quota|limit|exhausted|RESOURCE_EXHAUSTED|\b429\b|not eligible/i;
 const AGY_BAD_MODEL = /invalid model selection|not recognized as a known model/i;
+/**
+ * Google's own transient refusal (503 UNAVAILABLE, "high demand", overloaded, 500 INTERNAL): the plan lane has no room
+ * now, so it is `shed` too and the Writer's step moves to the next rung, the key (D-431). Before, it was `upstream` and
+ * the draft failed with the key never tried. The text still comes from Gemini only (same vendor, D-333).
+ */
+const AGY_TRANSIENT = /\b50[03]\b|\bUNAVAILABLE\b|\bINTERNAL\b|high demand|overloaded/i;
 
 /** Classifies an agy failure text. Exported for tests. */
 export function agyFailure(text: string): StepError {
   const t = text.replace(/\s+/g, ' ').trim().slice(0, 300);
   if (AGY_BAD_MODEL.test(t)) return new StepError('engine', `agy: ${t}`);
   if (AGY_SHED.test(t)) return new StepError('shed', `agy: lane refused (${t.slice(0, 160)})`);
+  if (AGY_TRANSIENT.test(t)) return new StepError('shed', `agy: lane unavailable (${t.slice(0, 160)})`);
   return new StepError('upstream', `agy: ${t || 'failed'}`);
 }
 
@@ -163,7 +170,7 @@ export function parseAgyOutcome(o: AgyOutcome, model: string, halted: boolean): 
   const tail = o.stderr.trim().split('\n').slice(-3).join(' | ');
   if (r === null) {
     if (halted) throw new StepError('killed', 'agy: the run ended under a halt');
-    if (o.code !== 0 && AGY_SHED.test(tail)) throw agyFailure(tail);
+    if (o.code !== 0 && (AGY_SHED.test(tail) || AGY_TRANSIENT.test(tail))) throw agyFailure(tail);
     throw new StepError('engine', `agy: exit ${o.code ?? 'null'}, no result${tail ? ` (${tail.slice(0, 300)})` : ''}`);
   }
   const u = agyUsageOf(r);

@@ -96,27 +96,30 @@ export interface PageOptions {
   /** The device's form token; set on every authenticated page. */
   csrf?: string | null;
   /** The navigation entry to mark as current. */
-  nav?: 'inbox' | 'threads' | 'knowledge' | 'controls' | null;
+  nav?: 'quick' | 'inbox' | 'threads' | 'knowledge' | 'controls' | null;
   /** A wide main column (the Knowledge section's two-pane layout on desktop). */
   wide?: boolean;
   /** A notice above the page (a decision's outcome), already chosen from a fixed table. */
   notice?: { text: string; kind: 'ok' | 'error' } | null;
-  /** Reload the page every N seconds (a Lead turn in progress): a meta refresh, so no script is needed. */
+  /** Reload the page every N seconds, a meta refresh so no script is needed: the Knowledge conversation while a reading
+   * runs (knowledge/conversation.ts). The thread page streams instead (thread.ts, D-434). */
   refreshSec?: number | null;
   /** The system's state for the shell; without it the shell shows the navigation only. */
   status?: ShellStatus | null;
   /** The current section's own navigation, trusted markup built by this code: shown under the section's entry. */
   subnav?: string | null;
+  /** A page's own home-screen manifest and icon title (/quick: an icon added there opens on it). */
+  manifest?: { href: string; title: string } | null;
 }
 
 const NAV: readonly (readonly [NonNullable<PageOptions['nav']>, string, string])[] = [
-  ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['knowledge', '/knowledge', 'Knowledge'], ['controls', '/controls', 'Controls']];
+  ['quick', '/quick', 'Ask'], ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['knowledge', '/knowledge', 'Knowledge'], ['controls', '/controls', 'Controls']];
 
 function shellState(s: ShellStatus): 'halted' | 'focus' | 'running' {
   return s.halted ? 'halted' : s.mode === 'normal' ? 'running' : 'focus';
 }
 
-/** The shell: the brand, the four sections (the current one's own navigation under it) and the system's state. */
+/** The shell: the brand, the five sections (the current one's own navigation under it) and the system's state. */
 function shell(o: PageOptions): string {
   const s = o.status ?? null;
   const links = NAV.map(([k, href, label]) => `<a href="${href}"${o.nav === k ? ' aria-current="page"' : ''}${
@@ -137,11 +140,11 @@ export function page(title: string, body: string, o: PageOptions = {}): string {
 <meta name="theme-color" content="#f3f2ed" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="sbrain">
+<meta name="apple-mobile-web-app-title" content="${esc(o.manifest?.title ?? 'sbrain')}">
 ${o.csrf ? `<meta name="sbrain-csrf" content="${esc(o.csrf)}">` : ''}
 ${o.refreshSec ? `<meta http-equiv="refresh" content="${Math.max(2, Math.floor(o.refreshSec))}">` : ''}
 <title>${esc(title)} · sbrain</title>
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="${esc(o.manifest?.href ?? '/manifest.webmanifest')}">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/app.css">

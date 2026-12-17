@@ -5,11 +5,13 @@
 import { crc32, deflateSync } from 'node:zlib';
 import { DESIGN_CSS, ICONS } from './design.js';
 import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge/index.js';
+import { QUICK_CSS, QUICK_JS } from './quick.js';
+import { THREAD_CSS, THREAD_JS } from './thread.js';
 
 export { ICONS };
 
-/** The stylesheet: the design system (design.ts), then the Knowledge section's own rules. */
-export const APP_CSS = DESIGN_CSS + KNOWLEDGE_CSS;
+/** The stylesheet: the design system (design.ts), then the Knowledge section's, the live thread's and /quick's own rules. */
+export const APP_CSS = DESIGN_CSS + KNOWLEDGE_CSS + THREAD_CSS + QUICK_CSS;
 
 /**
  * The cockpit's only script: the service worker, push enrolment, confirm prompts, and three comforts of the forms
@@ -51,7 +53,7 @@ if (btn) btn.addEventListener('click', function () {
     }).then(function (r) { say(r && r.ok ? 'Notifications on for this device.' : 'Could not register this device.'); });
   }).catch(function () { say('Could not turn notifications on.'); });
 });
-` + KNOWLEDGE_JS;
+` + KNOWLEDGE_JS + THREAD_JS + QUICK_JS;
 
 export const SW_JS = `'use strict';
 self.addEventListener('install', function () { self.skipWaiting(); });

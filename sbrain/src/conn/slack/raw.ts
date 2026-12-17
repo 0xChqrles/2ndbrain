@@ -53,8 +53,19 @@ export const RawSlack = z.strictObject({
   /** Display names of the message's authors (users.info; D-284 (12)), so orch names a first-seen person. Optional. */
   user_emails: z.record(z.string(), z.string()).optional(),
   user_names: z.record(z.string(), z.string().min(1).max(200)).optional(),
+  /**
+   * The conversation's name when the connector knew it (D-430): a channel's own name without `#`, or a DM's or group
+   * DM's other members' display names. Orch reads it as the conversation title (`slackConversationTitle`). Optional:
+   * absent on older rows and on a live event in a conversation no sweep has listed yet.
+   */
+  channel_name: z.string().min(1).max(200).optional(),
 });
 export type RawSlack = z.infer<typeof RawSlack>;
+
+/** The title a conversation shows (D-430): `#name` for a channel or private channel, the members' names for a DM. */
+export function slackConversationTitle(type: ChannelType, name: string): string {
+  return type === 'channel' || type === 'group' ? `#${name}` : name;
+}
 
 /** Message subtypes that carry something someone said. Everything else (joins, topic changes, …) is not content. */
 export const CONTENT_SUBTYPES: ReadonlySet<string | undefined> = new Set([undefined, 'thread_broadcast', 'file_share', 'me_message', 'bot_message']);

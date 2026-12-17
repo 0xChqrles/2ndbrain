@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), the WhatsApp sidecar with the pinned Go (`deploy/whatsapp/pin`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, stop a standalone cockpit, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), the WhatsApp sidecar with the pinned Go (`deploy/whatsapp/pin`), the units, tmpfiles.d and CLI wrapper, migrate, restart and enable, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -193,8 +193,15 @@ git credential helper) if the Leads should push. Halt kills every session's proc
 sudo sh /srv/sbrain/app/deploy/deploy.sh     # --no-pull to deploy what is checked out, --ref <branch>
 ```
 
-Any failing step stops the deploy. serve is stopped before `sbrain migrate` and started after it (`--no-restart` leaves
-it stopped), because a migration may contract the schema: no old process runs on the new one (D-257). The last step is
+Any failing step stops the deploy. First it stops `sbrain-cockpit-web`, the standalone cockpit when it runs as that
+systemd-run unit (**Operating**): the build replaces the dist it runs from, and serve serves the same cockpit on the
+same port. After the build it installs this checkout's `deploy/systemd/*.service` and `*.timer`,
+`deploy/tmpfiles.d/sbrain.conf` and `deploy/bin/sbrain` (`/usr/local/bin/sbrain`), then runs `systemctl daemon-reload`:
+the repository's units are the reference (D-323), so a unit changed in the repo reaches the host at its next deploy, and
+a unit edited by hand on the host is overwritten (put a host-only change in a drop-in, `systemctl edit sbrain`).
+serve is stopped before `sbrain migrate` and started after it (`--no-restart` leaves it stopped), because a migration
+may contract the schema: no old process runs on the new one (D-257). Once it is up and holds its lock, the deploy runs
+`systemctl enable sbrain`, so a reboot starts it again even if it had been disabled by hand. The last step is
 `sbrain selftest`. If it fails, the new code is running but not proven; roll back with
 `git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. That is enough only when no
 contracting migration was applied in between. Migrations are forward-only but not always expand/contract: 0014 drops
@@ -230,6 +237,9 @@ sudo systemctl stop sbrain          # the two share SBRAIN_WEB_HOST:SBRAIN_WEB_P
 sudo sbrain cockpit web             # foreground; Ctrl-C (or SIGTERM) stops it
 sudo systemctl start sbrain         # afterwards
 ```
+
+Run in the background as `systemd-run --unit sbrain-cockpit-web /usr/local/bin/sbrain cockpit web`, it is stopped by
+the next `deploy.sh`.
 
 It reads the same `/etc/sbrain/sbrain.env`, the same knowledge repository and data directory, and is reached at the
 same `https://<host>.<tailnet>.ts.net` (the serve mapping points at the port, whichever process holds it), with the
@@ -397,6 +407,32 @@ shows both). [UNVERIFIED] end to end on a fresh VPS and tailnet; the commands' T
    screen), then turn on push in Controls if you want it [UNVERIFIED: iOS delivers web push only to a home-screen app].
 
 `sudo sbrain cockpit devices` lists the paired devices and `sudo sbrain cockpit revoke <id>` cuts one off at once.
+
+**Quick answers on the iPhone** (`/quick`, D-428). The Ask page answers a question you were asked, typed, pasted or
+dictated, or one tap on a latest message, in your words; nothing is sent until you tap Send. It needs `sbrain serve`
+(the standalone `sbrain cockpit web` has no warm Claude process and says so) and an open Claude lane.
+
+- **Home-screen icon**: in Safari, open `https://<host>.<tailnet>.ts.net/quick`, then Share → Add to Home Screen. The
+  page links its own manifest (`/quick.webmanifest`, `start_url /quick`), so that icon opens on Ask, while an icon added
+  from any other page opens on the Inbox [UNVERIFIED: that iOS takes the manifest of the page it is added from]. A
+  home-screen app keeps its own cookies, apart from Safari's [ASSUMPTION, iOS behaviour]: if it opens on "This device is
+  not paired", pair it with its own link (`sudo sbrain cockpit pair`, open the link inside the home-screen app, or
+  pair Safari and add the icon after).
+- **Apple Shortcut, dictated**: Shortcuts → New Shortcut, named e.g. *Ask sbrain*: action *Dictate Text* (stop
+  listening: After Pause), then *URL* `https://<host>.<tailnet>.ts.net/quick?q=` followed by the *Dictated Text* variable
+  with *URL Encode* applied (the *URL Encode* action between them), then *Open URLs*. `go=1` asks as soon as the page
+  loads: add `&go=1` at the end of the URL. Without it the question is only put in the field, for you to read and tap
+  Ask. The page's script asks once and removes `go=1` from the address, so a reload asks nothing; a GET alone never
+  calls the model.
+- **Apple Shortcut, from the clipboard**: the same with *Get Clipboard* instead of *Dictate Text* (copy a message in
+  any app, run the shortcut, the answer streams).
+- **Action button** (iPhone 15 Pro and later): Settings → Action Button → Shortcut → *Ask sbrain*. A long press then
+  dictates and asks. [UNVERIFIED end to end: *Open URLs* from a shortcut opens Safari, not the home-screen app, so Safari
+  must be paired too; and whether Safari's stream reaches the page through `tailscale serve` without buffering.]
+- **What the page says when nothing can answer**: serve not running (or this cockpit alone), halted (Controls →
+  Resume), or no Claude lane open (with when the first one reopens). The question stays in the field in every case,
+  and in the device's storage until it is answered. The first words' time shows under each answer (the goal is about
+  5 s for the whole answer); each answer's run records it too (`runs.context_manifest->'ms'`).
 
 **Diagnose**: `sudo sbrain cockpit expose --check` prints whether Tailscale is running, whether the serve mapping is
 present, the URL in `sbrain.env`, and whether they agree; it changes nothing and exits 0 only when all agree.

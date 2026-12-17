@@ -52,7 +52,7 @@ export function hiddenState(state: State, except: readonly string[] = []): strin
     .map((k) => `<input type="hidden" name="${k}" value="${esc(state[k] ?? '')}">`).join('');
 }
 
-export type SubNav = 'home' | 'people' | 'journal' | 'search' | 'browse' | 'timeline' | 'recall' | 'feedback' | null;
+export type SubNav = 'home' | 'ask' | 'people' | 'journal' | 'search' | 'browse' | 'timeline' | 'recall' | 'feedback' | null;
 
 /** Ends the part of a section page that the cockpit's shell takes out of the page (the skip link and the navigation). */
 const CHROME_END = '<!--k-chrome-->';
@@ -66,9 +66,13 @@ export function splitChrome(body: string): { nav: string | null; body: string } 
   return at < 0 ? { nav: null, body } : { nav: body.slice(0, at), body: body.slice(at + CHROME_END.length) };
 }
 
-/** The section's own navigation and the global search box (`/` focuses it from anywhere in the section). */
-export function knowledgeChrome(current: SubNav, state: State): string {
+/**
+ * The section's own navigation and the global search box (`/` focuses it from anywhere in the section). `search`
+ * false: no box (the conversation, whose own field is the page).
+ */
+export function knowledgeChrome(current: SubNav, state: State, search = true): string {
   const items: [SubNav, string, Record<string, string | null>, string][] = [['home', '/knowledge', {}, 'Overview'],
+    ['ask', '/knowledge/ask', {}, 'Conversation'],
     ['people', '/knowledge/browse', { kind: 'person' }, 'People'],
     ['journal', '/knowledge/browse', { kind: 'journal' }, 'Journal'],
     ['timeline', '/knowledge/timeline', {}, 'Timeline'], ['browse', '/knowledge/browse', { kind: null }, 'Library'],
@@ -80,12 +84,12 @@ export function knowledgeChrome(current: SubNav, state: State): string {
 <label class="k-sr" for="k-q">Search memory</label><input id="k-q" type="search" name="q" value="${esc(state.q ?? '')}"
  placeholder="Search people, projects, decisions, records…" autocomplete="off" data-k-search>${hiddenState(state, ['q', 'offset'])}
 <kbd aria-hidden="true">/</kbd><button type="submit">Search</button></form>`;
-  return `<a class="k-skip" href="#k-main">Skip to content</a>${nav}${CHROME_END}${box}`;
+  return `<a class="k-skip" href="#k-main">Skip to content</a>${nav}${CHROME_END}${search ? box : ''}`;
 }
 
 /** The body of a section page: chrome, then the main column and an optional aside (a citation opened alongside). */
-export function knowledgeBody(current: SubNav, state: State, main: string, aside: string | null = null): string {
-  return `${knowledgeChrome(current, state)}<div class="k-layout${aside ? ' k-with-aside' : ''}">
+export function knowledgeBody(current: SubNav, state: State, main: string, aside: string | null = null, search = true): string {
+  return `${knowledgeChrome(current, state, search)}<div class="k-layout${aside ? ' k-with-aside' : ''}">
 <section id="k-main" class="k-main" tabindex="-1">${main}</section>${aside ? `<aside class="k-aside" aria-label="Evidence">${aside}</aside>` : ''}</div>`;
 }
 

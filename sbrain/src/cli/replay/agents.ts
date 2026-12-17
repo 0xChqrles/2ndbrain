@@ -5,7 +5,7 @@
 //   inbound-<message name>   the inbound session of a named message
 //   turn-<n>                 the n-th owner turn of the scenario (its reply, and any tool call it made)
 //   curator-<n>, absorb-<n>  the n-th curator or absorb session
-// A session keeps its effective MCP calls (in order, the reads `memory_search`, `memory_get` and `memory_state` left out: their ids are
+// A session keeps its effective MCP calls (in order, the reads `memory_search`, `memory_get`, `memory_state` and `message_find` left out: their ids are
 // another database's, and a replay checks effects), the files it changed (whole, from the run's commit), its tool
 // names as counted, and its last message. Ids of the scenario's messages and drafts become placeholders.
 
@@ -32,7 +32,7 @@ export interface AgentCassette {
 
 export interface ObservedCall { sessionId: string; tool: string; args: Record<string, unknown>; ok: boolean; result: unknown }
 
-const READS = new Set(['memory_search', 'memory_get', 'memory_state']);
+const READS = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find']);
 
 export const agentsDirOf = (cassetteDir: string): string => join(cassetteDir, 'agents');
 

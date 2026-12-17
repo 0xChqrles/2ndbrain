@@ -9,6 +9,7 @@ import { normalizeInstagram } from '../conn/instagram.js';
 import { normalizeAppleMessage } from '../conn/messages.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
+import { ChannelType, slackConversationTitle } from '../conn/slack/raw.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
 import { normalizeGmail } from '../conn/google/gmail.js';
 import { normalizeCalendar } from '../conn/google/calendar.js';
@@ -22,6 +23,7 @@ import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
+import { getAutonomy } from '../gate/settings.js';
 import { staleCardsTx } from '../gate/review.js';
 import { reviewHooks } from './review.js';
 import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
@@ -78,13 +80,22 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges] };
     }
     case 'slack': {
-      const n = normalizeSlack(payload);
+      // The conversation's name (D-430), which the connector stores beside the message when it knows it (RawSlack
+      // `channel_name`, optional: older rows have none): shown as the conversation entity's attrs.title is, `#name`
+      // for a channel, the members' names for a DM (slackConversationTitle). Read loosely and kept out of the strict
+      // row parse, so a name that is not what the schema expects never fails the message itself.
+      const { channel_name: channelName, ...row } = (payload ?? {}) as { channel_name?: unknown; channel_type?: unknown };
+      const n = normalizeSlack(row);
       if (!n) return null;
+      const channelType = row.channel_type;
       const email = n.direction === 'in' && n.author?.kind === 'slack_user'
         ? (payload as { user_emails?: Record<string, string> }).user_emails?.[n.author.id] : undefined;
       const names = (payload as { user_names?: Record<string, string> }).user_names;
       const authorName = n.direction === 'in' && n.author?.kind === 'slack_user' ? names?.[n.author.id] ?? null : null;
-      return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title: null }, forwarded: null, badges: [],
+      const type = ChannelType.safeParse(channelType);
+      const title = typeof channelName === 'string' && channelName.trim() !== ''
+        ? slackConversationTitle(type.success ? type.data : 'channel', channelName.trim()) : null;
+      return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title }, forwarded: null, badges: [],
         authorName, ...(email ? { contactKey: 'email:' + email.trim().toLowerCase() } : {}) };
     }
     case 'telegram_user': {
@@ -549,9 +560,21 @@ export interface QReadStage extends JsonObject {
 
 export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const { sql } = deps;
+  // Pull mode (D-427): agents act when the owner asks. A message from someone else is stored, routed and searchable
+  // (memory_search, the day's experiences), but not Q-read: its reading would feed only triage, the heartbeat and the
+  // brief, none of which act in pull mode. No model call and no record (its job ends: a later switch to push reads
+  // only what arrives after it). The owner's own messages are still read, for their commitments.
+  const pull = await getAutonomy(sql) === 'pull';
   let stage = await getStage<QReadStage>(sql, eventId, 'qread');
+  if (!stage && pull && (await loadEvent(sql, eventId)).direction === 'in') {
+    // A message that stopped a queued send (normalize's `invalidated`) still gets its session: the owner asked for
+    // that send, and the stopped reply is the session's to redo or drop.
+    const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+    if ((norm?.invalidated.length ?? 0) > 0) await enqueueInbound(sql, eventId);
+    return { skipped: 'pull', output: null, unquoted: { asks: 0, commitments: 0 }, asks: [] };
+  }
   if (!stage) {
-    stage = await classify(deps, eventId);
+    stage = await classify(deps, eventId, pull);
     crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues inbound
   }
   // A record written before D-327 says `case` for `act`.
@@ -565,9 +588,10 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
       domain: e.domain, scope: e.scope, projectId: e.project_id, threadKey: e.thread_key });
   }
   // One inbound session per event (D-327): for an ask marked for action, or for a message that stopped a queued send
-  // on its thread (the normalize stage's `invalidated`): the stopped reply is that session's to redo or drop.
+  // on its thread (the normalize stage's `invalidated`): the stopped reply is that session's to redo or drop. In pull
+  // mode (D-427) an ask starts nothing: the owner hands it to an agent when they want it handled.
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-  if (stage.asks.some((a) => a.triage === 'act') || (norm?.invalidated.length ?? 0) > 0) await enqueueInbound(sql, eventId);
+  if ((!pull && stage.asks.some((a) => a.triage === 'act')) || (norm?.invalidated.length ?? 0) > 0) await enqueueInbound(sql, eventId);
   return stage;
 }
 
@@ -618,7 +642,7 @@ type Item = Awaited<ReturnType<typeof readItem>>;
  * commitments and inbound dispatch. A message arriving mid-read joins the next burst. */
 const reading = new WeakMap<Db, Map<string, Promise<void>>>();
 
-async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
+async function classify(deps: OrchDeps, eventId: string, pull: boolean): Promise<QReadStage> {
   const { sql } = deps;
   const item = await readItem(sql, eventId);
   const { timeZone } = await loadOwnerSettings(sql, deps);
@@ -634,7 +658,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
       if (done) return done;
       continue;
     }
-    const work = classifyPending(deps, item, timeZone, day);
+    const work = classifyPending(deps, item, timeZone, day, pull);
     active.set(key, work);
     try {
       await work;
@@ -645,7 +669,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   }
 }
 
-async function classifyPending(deps: OrchDeps, item: Item, timeZone: string, day: string): Promise<void> {
+async function classifyPending(deps: OrchDeps, item: Item, timeZone: string, day: string, pull: boolean): Promise<void> {
   const { sql } = deps;
   const { e } = item;
   if (await getStage(sql, e.id, 'qread')) return;
@@ -659,6 +683,7 @@ async function classifyPending(deps: OrchDeps, item: Item, timeZone: string, day
     WHERE o.source_id=${e.source_id} AND o.thread_key=${e.thread_key} AND o.domain=${e.domain} AND o.id<>${e.id}
       AND (o.occurred_at AT TIME ZONE ${timeZone})::date = ${day}::date AND o.erased_at IS NULL
       AND j.task='qread' AND j.status IN ('queued','running')
+      AND (NOT ${pull}::boolean OR o.direction <> 'in') -- pull (D-427): other people's messages are not read
       AND NOT EXISTS (SELECT 1 FROM event_stages q WHERE q.event_id=o.id AND q.stage='qread')
       AND NOT EXISTS (SELECT 1 FROM runs u WHERE u.agent_id='qreader' AND u.trigger_kind='event'
         AND u.trigger_ref=o.id AND u.status='ok')`;

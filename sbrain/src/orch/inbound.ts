@@ -8,7 +8,8 @@
 //                   no-op if a finished session on the thread already saw its message (its manifest's `thread_seen`)
 //                   and it stopped no send. Run once more after a crash (the job's two attempts; the seed then lists
 //                   what the dead attempt already did, and the sbrain tools are keyed on the activation, D-277), never
-//                   after a halt (D-281 amended): an item a halt stopped is listed for the owner and never restarted
+//                   after a halt (D-281 amended): an item a halt stopped is listed for the owner and never restarted.
+//                   In pull mode (D-427) a job queued before the switch runs no session unless the owner started it
 //   inboundSeed     the item, the Q-reader's reading with deadlines resolved by deadline.ts, the suggested tier, where a
 //                   reply goes (computed by the gate, gate/drafts.ts replyTarget; the session replies with message_draft
 //                   then message_send, D-334), the active days of the thread, the sends this message stopped (§9.5: a newer inbound
@@ -24,7 +25,8 @@
 //                   follow-ups, what it learned); the `note` job enqueued with the run's output renders it into
 //                   notes/<date>/inbound-<event>.md and commits it (orch/notes.ts, D-344)
 //   stoppedByHalt   after a resume: one `system` notification listing the inbound items whose session a halt killed
-//                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them.
+//                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them. In pull mode
+//                   (D-427) only the items the owner started are listed.
 //   sendOutcomes    a message to a person that ended `failed` or `unknown`: one `system` notification each, by code
 //                   (D-335). A send that went out is the agent's to report (notify_owner); one a halt or a newer message
 //                   stopped is listed elsewhere (above; the newer message's own session).
@@ -37,6 +39,7 @@ import { QReadOutput } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
 import { DRAFT_SEND_TYPES } from '../gate/actions.js';
+import { getAutonomy } from '../gate/settings.js';
 import { replyTarget } from '../gate/drafts.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { stoppedInbound } from './heartbeat.js';
@@ -201,6 +204,16 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
     return;
   }
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+  // A job queued before the owner switched to pull mode (D-427) starts no session, unless the owner started it: a
+  // brief ask they handed over, or a message that stopped a send they had asked for (the test notifier.ts's
+  // backgroundNote applies). A crashed attempt's second run (a run exists) goes on: that session had already started.
+  if (runs.length === 0 && (norm?.invalidated.length ?? 0) === 0 && await getAutonomy(sql) === 'pull') {
+    const [handed] = await sql`SELECT 1 FROM brief_items WHERE event_id = ${eventId} AND outcome = 'handled' LIMIT 1`;
+    if (!handed) {
+      deps.log?.info('inbound: pull mode, the session is not run', { event: eventId });
+      return;
+    }
+  }
   if (e.thread_key !== null) {
     // One session per thread at a time, in the order of its messages (A4).
     const [earlier] = await sql`
@@ -279,7 +292,18 @@ export async function stoppedByHalt(deps: OrchDeps): Promise<number> {
   const listed = new Set((await sql<{ items: string[] | null }[]>`
     SELECT body->'items' AS items FROM notifications WHERE kind = 'system' AND dedup_key LIKE 'inbound-stopped:%'`)
     .flatMap((r) => r.items ?? []));
-  const fresh = items.filter((i) => !listed.has(i.event));
+  let fresh = items.filter((i) => !listed.has(i.event));
+  // Pull mode (D-427): no notification about messages the owner received. Only the items the owner started (a brief
+  // ask handed over, a message that stopped a send of theirs) are listed; the others stay in the main agent's pack
+  // (pack.ts) for when the owner asks, and are listed if they switch back to push.
+  if (fresh.length > 0 && await getAutonomy(sql) === 'pull') {
+    const started = new Set((await sql<{ id: string }[]>`
+      SELECT e.id::text FROM unnest(${fresh.map((i) => i.event)}::uuid[]) AS e(id)
+      WHERE EXISTS (SELECT 1 FROM brief_items b WHERE b.event_id = e.id AND b.outcome = 'handled')
+         OR EXISTS (SELECT 1 FROM event_stages s WHERE s.event_id = e.id AND s.stage = 'normalize'
+                      AND jsonb_array_length(coalesce(s.result->'invalidated', '[]'::jsonb)) > 0)`).map((r) => r.id));
+    fresh = fresh.filter((i) => started.has(i.event));
+  }
   if (fresh.length === 0) return 0;
   const ids = fresh.map((i) => i.event);
   const n = fresh.length;

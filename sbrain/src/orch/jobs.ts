@@ -232,12 +232,18 @@ async function runClaimed(sql: Sql, opts: WorkerOptions, job: ClaimedJob): Promi
     clearInterval(beat);
     const e = err instanceof Error ? err : new Error(String(err));
     if (e instanceof DeferJobError) {
-      const r = await sql`
-        UPDATE jobs SET status = 'queued', attempts = attempts - 1, lease_until = NULL, updated_at = now(),
-                        last_error = ${`deferred: ${e.message}`.slice(0, 500)}, run_at = now() + ${e.delayMs} * interval '1 millisecond'
-        WHERE id = ${job.id} AND status = 'running' AND attempts = ${job.attempts}`;
-      opts.log?.info('job deferred', { job: job.id, task: job.task, reason: e.message });
-      return r.count === 1 ? 'retry' : 'lost';
+      const reason = `deferred: ${e.message}`.slice(0, 500);
+      // `old` is the row before this update: its last_error says whether the job was already deferred for this reason.
+      const r = await sql<{ prev: string | null }[]>`
+        UPDATE jobs j SET status = 'queued', attempts = j.attempts - 1, lease_until = NULL, updated_at = now(),
+                          last_error = ${reason}, run_at = now() + ${e.delayMs} * interval '1 millisecond'
+        FROM jobs old
+        WHERE j.id = ${job.id} AND old.id = j.id AND j.status = 'running' AND j.attempts = ${job.attempts}
+        RETURNING old.last_error AS prev`;
+      // Logged only when the reason changes: a job waiting on a full lane is deferred every few seconds, and one line
+      // each time was 80k lines in two days. The row keeps the current reason either way.
+      if (r[0] !== undefined && r[0].prev !== reason) opts.log?.info('job deferred', { job: job.id, task: job.task, reason: e.message });
+      return r.length === 1 ? 'retry' : 'lost';
     }
     const permanent = e instanceof PermanentJobError;
     const outcome = await failJob(sql, ref, `${e.name}: ${e.message}`,

@@ -115,7 +115,12 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     expect((await stepError(engine(none.bin).run(SPEC, AUTH))).code).toBe('invalid_output');
   });
 
-  it('Codex\'s usage or rate limit is `shed` (the lane refused); another failure is `upstream`', async () => {
+  it('Codex\'s usage or rate limit, or a revoked account, is `shed` (the lane refused); another failure is `upstream`', async () => {
+    // A refresh token the server revoked: the lane refuses until it signs in again, so the step moves on or waits
+    // instead of using up the job's attempts (D-431).
+    expect(CODEX_SHED_ERRORS).toContain('unauthorized');
+    const revoked = fake({ failWith: 'Your access token could not be refreshed because your refresh token was revoked', failInfo: 'unauthorized' });
+    expect(await stepError(engine(revoked.bin).run(SPEC, AUTH))).toMatchObject({ code: 'shed', message: 'codex: lane refused (unauthorized)' });
     for (const info of CODEX_SHED_ERRORS) {
       const f = fake({ failWith: 'You have hit your usage limit', failInfo: info });
       const e = await stepError(engine(f.bin).run(SPEC, AUTH));

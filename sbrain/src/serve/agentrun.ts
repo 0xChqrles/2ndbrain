@@ -26,7 +26,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import type { CodexLaneConfig } from '../core/lanes.js';
 import { codexDriver, type CodexEngine } from '../harness/codex/driver.js';
-import { runOneTurn, type CodingAgentDriver } from '../harness/driver.js';
+import { runOneTurn, type CodingAgentDriver, type DriverEvent } from '../harness/driver.js';
 import { driverFor, type LeadEngine } from '../harness/driver.js';
 import { backgroundSystemAppend, liveTail, withLiveTail } from '../harness/prompt.js';
 import { ensureWorktree, fetchMirror, leadWorkspace, leaseLeadWorktree, missionWorkspace, mirrorDir, worktreeHead } from '../harness/repo.js';
@@ -89,12 +89,16 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       // frozen pack is in the system prompt, from a file for the run.
       const prompt = withLiveTail(liveTail(null, i.directives), i.prompt, i.recalled ?? '');
       const packFile = i.pack ? join(o.dataDir, 'packs', `${i.pack.key}.md`) : undefined;
+      // Metadata only (D-308): the assistant's words (text, delta; the owner's live view's, D-434) are not a session event.
+      const sink = i.onEvent;
+      const onEvent = sink === undefined ? undefined
+        : (e: DriverEvent): void => { if (e.kind !== 'text' && e.kind !== 'delta') sink(e); };
       const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
         ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}), ...(packFile !== undefined ? { systemAppendFile: packFile } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
           purpose: i.purpose, pack: i.pack?.text ?? null }) + (native ? `\n\n${prompt}` : '') },
-      prompt, { idleMs: i.idleMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
+      prompt, { idleMs: i.idleMs, signal: i.signal, ...(onEvent ? { onEvent } : {}) },
       native ? i.review : undefined).finally(async () => {
         if (packFile !== undefined) rmSync(packFile, { force: true });
         await where.release();

@@ -1,6 +1,6 @@
 #!/bin/sh
-# /usr/local/bin/sbrain: the CLI on the VPS (installed by deploy/provision.sh). Runs every command as the `sbrain` user
-# with the service's environment and credentials, so `sudo sbrain halt`, `sudo sbrain status`, `sudo sbrain trace …`
+# /usr/local/bin/sbrain: the CLI on the VPS (installed by provision.sh and every deploy.sh). Runs every command as
+# the `sbrain` user with the service's environment and credentials, so `sudo sbrain halt`, `sudo sbrain status`, `sudo sbrain trace …`
 # behave exactly like the service. `halt` needs neither the database nor serve (the sentinel comes first).
 set -eu
 if [ "$(id -un)" != sbrain ]; then

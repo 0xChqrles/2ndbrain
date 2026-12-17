@@ -198,7 +198,7 @@ describe.skipIf(!TEST_DB_URL)('dated state', { timeout: 60_000 }, () => {
       expect(chat.submit('a', new URLSearchParams({ question: c.question, nonce }))).toBe(true);
       while (chat.render('a', 'x').busy) await new Promise((done) => setTimeout(done, 20));
       const { body } = chat.render('a', 'x', await chat.expected('a', s.ids.get('invite')!));
-      for (const part of ['Déduction', 'Ce que cette lecture a pu voir', 'Yes, I’ll be there.', 'the final call saw the whole record']) expect(body).toContain(part);
+      for (const part of ['Inference', 'What this reading could see', 'Yes, I’ll be there.', 'the final call saw the whole record']) expect(body).toContain(part);
       expect(await chat.expected('a', 'not an id')).toBeNull();
     });
   });

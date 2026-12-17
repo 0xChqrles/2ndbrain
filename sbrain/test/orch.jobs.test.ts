@@ -4,7 +4,7 @@
 
 import fc from 'fast-check';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { claimNext, completeJob, drainJobs, enqueue, extendLease, failJob, PermanentJobError, runOneJob, startWorker,
+import { claimNext, completeJob, DeferJobError, drainJobs, enqueue, extendLease, failJob, PermanentJobError, runOneJob, startWorker,
   type Handlers } from '../src/orch/jobs.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -66,6 +66,19 @@ describe.skipIf(!TEST_DB_URL)('jobs (live database)', () => {
     s = await status(id!);
     expect(s).toMatchObject({ status: 'failed', attempts: 3, lease_until: null });
     expect(calls).toBe(3);
+  });
+
+  it('a deferral spends no attempt and keeps its reason; the log line comes only when the reason changes', async () => {
+    const id = await enqueue(db.sql, 'route', {});
+    const lines: string[] = [];
+    const log = { debug() {}, info(m: string, f?: Record<string, unknown>) { lines.push(`${m}: ${String(f?.['reason'])}`); }, warn() {}, error() {} };
+    let reason = 'no lane has room';
+    const handlers: Handlers = { route: async () => { throw new DeferJobError(reason, 0); } };
+    for (let i = 0; i < 3; i++) expect(await runOneJob(db.sql, { handlers, log })).toBe('retry');
+    reason = 'halted';
+    expect(await runOneJob(db.sql, { handlers, log })).toBe('retry');
+    expect(lines).toEqual(['job deferred: no lane has room', 'job deferred: halted']);
+    expect(await status(id!)).toMatchObject({ status: 'queued', attempts: 0, last_error: 'deferred: halted' });
   });
 
   it('a permanent error fails at once', async () => {

@@ -88,7 +88,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     runs.length = 0;
     reply = async () => 'Nothing needs doing.';
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
-    await db.sql`DELETE FROM owner_settings WHERE key IN ('quiet_hours', 'heartbeat_minutes', 'mode')`;
+    await db.sql`DELETE FROM owner_settings WHERE key IN ('quiet_hours', 'heartbeat_minutes', 'mode', 'autonomy')`;
   });
 
   const tick = async (at: string) => {
@@ -279,5 +279,24 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     await drain();
     expect(runs).toHaveLength(1);
     expect(await db.sql`SELECT status FROM jobs WHERE job_key = ${`heartbeat:${r3.status === 'woke' ? r3.id : ''}`}`).toEqual([{ status: 'queued' }]);
+  });
+
+  it('pull mode (D-427): no row, no job, no wake; a wake queued before the switch is not run', async () => {
+    await triaged('question');
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('autonomy', '"pull"')`;
+    const count = async () => (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM heartbeats`)[0]?.n;
+    const queued = async () => (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE task = 'heartbeat'`)[0]?.n;
+    const [rows, jobsBefore] = [await count(), await queued()];
+    expect(await tick('2026-12-10T09:00:00Z')).toEqual({ status: 'pull' });
+    expect(await tick('2026-12-10T10:00:00Z')).toEqual({ status: 'pull' });
+    expect([await count(), await queued()]).toEqual([rows, jobsBefore]);
+    // Woken in push, then switched to pull before the job ran: the session never starts.
+    await db.sql`DELETE FROM owner_settings WHERE key = 'autonomy'`;
+    const r = await tick('2026-12-10T11:00:00Z');
+    expect(r.status).toBe('woke');
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('autonomy', '"pull"')`;
+    await heartbeatStage(deps, r.status === 'woke' ? r.id : '');
+    expect(runs).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM runs WHERE trigger_kind = 'heartbeat' AND trigger_ref = ${r.status === 'woke' ? r.id : ''}`).toEqual([]);
   });
 });

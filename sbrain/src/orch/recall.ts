@@ -4,6 +4,10 @@
 // withLiveTail). Code only, no model call. "Not seen yet": not in the thread's frozen pack, not recalled on an earlier
 // turn of the thread (its runs' `context_manifest.recalled`), not a turn of the conversation itself. The ids shown go
 // into the run's `context_manifest.recalled`. Nothing to recall: no block.
+// A message that names a person ("look at what Alice said on Slack", "regarde ce qu'a dit Bob sur WhatsApp") also gets
+// that person's newest messages, whole, as a `<latest>` block before `<recalled>`, for every agent (D-430): a first name
+// or a nickname is enough, a source word narrows it, and a name that fits several people shows them all. Its ids go into
+// the manifest as `latest:<id>`, so a later turn of the thread shows only what is new.
 // The cockpit's recall inspector (issue #103) runs these same functions with an optional `explain` sink: it only
 // observes (the hits shown, the hits left out and why, the other blocks), so a call without one returns exactly what
 // it did before, and a call with one returns the same value.
@@ -13,13 +17,16 @@ import { profileAliases, profileSpellings } from '../harness/knowledge.js';
 import { compactEvidence } from './knowledge.js';
 import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
-import { situationAt, type Situation, type StateRecord } from '../gate/state.js';
-import { MEMORY_SEARCH_DEFAULT, memoryGetFile, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
+import { cueTerms, situationAt, type Situation, type StateRecord } from '../gate/state.js';
+import { CHAT_CONNECTORS, CUE_SOURCES, describePeople, findMessages, foldWords, MEMORY_SEARCH_DEFAULT, memoryGetFile, memorySearch,
+  peopleByWords, sessionScope, sourcesNamed, threadAround, type FoundMessage, type FoundPerson, type MemoryHit } from '../gate/memory.js';
 
 /** Hits shown per turn: memory_search's default (a tuning default; the agent asks memory_search for more). */
 export const RECALL_HITS = MEMORY_SEARCH_DEFAULT;
 /** How many hits each search page reads while the already-seen ones are skipped. */
 const PAGE = 50;
+/** Messages the `<latest>` block shows per name (a tuning default; message_find reads more, D-319). */
+export const LATEST_ROWS = 10;
 
 export interface Recall {
   /** The `<recalled>` block, or '' when there is nothing new. */
@@ -95,13 +102,23 @@ export function renderRecalled(hits: readonly MemoryHit[]): string {
 }
 
 /**
- * The hits for `text` the conversation has not seen: memory_search with the session's scope (`agentId`, `domain`),
- * minus `seen` (ids recalled earlier), the pack's items and the messages of `threadId` (the conversation itself), up to
- * RECALL_HITS of them in memory_search's order.
+ * What recall searches for: the message without the words that only say how it is asked (gate/state.ts cueTerms), each
+ * kept word as written, so "look at what Alice said on slack" searches "look Alice slack" and `acme-api` stays a phrase.
+ * Empty when nothing is left.
+ */
+export function searchCue(text: string): string {
+  return text.split(/\s+/).filter((t) => foldWords(t).some((w) => cueTerms(w).length > 0)).join(' ');
+}
+
+/**
+ * The hits for `text` the conversation has not seen: memory_search with the session's scope (`agentId`, `domain`) on
+ * its searchCue, minus `seen` (ids recalled earlier), the pack's items and the messages of `threadId` (the conversation
+ * itself), up to RECALL_HITS of them in memory_search's order.
  */
 export async function recallFor(sql: Db, i: { agentId: string; domain: string; text: string; seen?: Iterable<string>;
   pack?: readonly string[]; threadId?: string | null; explain?: RecallExplain }): Promise<Recall> {
-  if (i.text.trim() === '') return NO_RECALL;
+  const cue = searchCue(i.text);
+  if (cue === '') return NO_RECALL;
   const seen = new Set(i.seen ?? []);
   const prior = i.explain ? new Set(seen) : null;
   const pack = new Set(i.pack ?? []);
@@ -111,7 +128,7 @@ export async function recallFor(sql: Db, i: { agentId: string; domain: string; t
     i.explain?.skipped.push(item === undefined ? { hit, reason } : { hit, reason, item });
   };
   for (let offset = 0; hits.length < RECALL_HITS; offset += PAGE) {
-    const page = await memorySearch(sql, scope, i.text, PAGE, offset);
+    const page = await memorySearch(sql, scope, cue, PAGE, offset);
     for (const h of page) {
       if (seen.has(h.id)) {
         if (prior?.has(h.id)) skip(h, 'recalled-earlier');
@@ -244,13 +261,114 @@ export function situationBlock(s: Situation, zone: string, seen: ReadonlySet<str
     '</situation>'].join('\n') };
 }
 
+/** A person the owner's words name, and the words that did. */
+export interface NamedInText { name: string; people: FoundPerson[] }
+
+/**
+ * The people `text` names (D-430): a whole title, spelling, alias or account name, or the first word of one (a first
+ * name), never a common word (cueTerms) and never the owner. The longest name wins ("Alice Martin" over "Alice"); a name
+ * several people share names them all. A person with no profile counts only for what they wrote where people talk
+ * (CHAT_CONNECTORS) or on the sources the text names, so a mailing list's sender is not "named" by a word. A retrieval
+ * cue only: it binds nothing (D-397).
+ */
+export async function peopleInText(sql: Db, i: { agentId: string; domain: string; text: string; sources?: readonly string[] })
+  : Promise<NamedInText[]> {
+  const tokens = foldWords(i.text);
+  const cue = ` ${tokens.join(' ')} `;
+  const words = [...new Set(tokens.filter((w) => !CUE_SOURCES.has(w) && cueTerms(w).length > 0))];
+  if (words.length === 0) return [];
+  const scope = sessionScope(i);
+  const found = new Map<string, { name: string; person: Awaited<ReturnType<typeof peopleByWords>>[number] }>();
+  for (const p of await peopleByWords(sql, scope, words)) {
+    if (p.owner) continue;
+    const names = p.spellings.flatMap((sp) => {
+      const first = sp.split(' ')[0] ?? '';
+      return cue.includes(` ${sp} `) && sp.split(' ').some((w) => words.includes(w)) ? [sp]
+        : sp.includes(' ') && words.includes(first) ? [first] : [];
+    });
+    const name = names.sort((a, b) => b.length - a.length)[0];
+    if (name) found.set(p.key, { name, person: p });
+  }
+  const kept = [...found.values()].filter((f) => ![...found.values()].some((o) => o.name !== f.name && ` ${o.name} `.includes(` ${f.name} `)));
+  if (kept.length === 0) return [];
+  const described = await describePeople(sql, scope, kept.map((k) => ({ ...k.person, matched: k.name })));
+  const chats = new Set((await sql<{ id: string }[]>`
+    SELECT id FROM sources WHERE connector = ANY(${[...CHAT_CONNECTORS]}::text[]) OR id = ANY(${[...(i.sources ?? [])]}::text[])`).map((r) => r.id));
+  const groups = new Map<string, FoundPerson[]>();
+  for (const p of described) {
+    if (p.profile === null && !p.sources.some((s) => chats.has(s))) continue;
+    groups.set(p.matched, [...(groups.get(p.matched) ?? []), p]);
+  }
+  return [...groups].map(([name, people]) => ({ name, people }));
+}
+
+/** A message as a line of the `<latest>` block: its id first, its place and author, the whole text, its files. */
+function latestLine(m: FoundMessage, clock: Intl.DateTimeFormat): string {
+  const where = [m.source, m.conversation.title ?? m.conversation.type ?? '', m.thread_size > 1 ? `thread of ${m.thread_size}` : '']
+    .filter(Boolean).join(' · ');
+  const who = m.profile ? `${m.author ?? 'unknown'} (${m.profile})` : m.author ?? 'unknown';
+  const files = m.attachments.map((a) => `${a.name ?? a.id} (${[a.mime, a.path ?? a.status].filter(Boolean).join(', ')})`);
+  return [`- [event ${m.id}] ${clock.format(new Date(m.at))} · ${where} · ${who}: ${m.text.trim().replace(/\n/g, '\n  ')}`,
+    ...(files.length ? [`  files: ${files.join('; ')}`] : [])].join('\n');
+}
+
+/**
+ * The `<latest>` block (D-430): for each name the owner's words give (peopleInText), that person's LATEST_ROWS newest
+ * messages, on the sources the words name ("on Slack") else everywhere, and the thread of the newest one, minus what
+ * the thread was shown on earlier turns (`seen`, ids `latest:<id>`). Nothing new, no block.
+ */
+export async function latestBlock(sql: Db, i: { agentId: string; domain: string; text: string; seen: ReadonlySet<string>; zone: string })
+  : Promise<{ block: string; ids: string[] }> {
+  const asked = [...new Set(foldWords(i.text).filter((w) => CUE_SOURCES.has(w)))];
+  const scope = sessionScope(i);
+  const named = await peopleInText(sql, { ...i, sources: asked.length ? (await sourcesNamed(sql, asked)).ids : [] });
+  if (named.length === 0) return { block: '', ids: [] };
+  const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: i.zone, dateStyle: 'short', timeStyle: 'short' });
+  const on = asked.length ? ` on ${asked.join(' or ')}` : '';
+  const ids: string[] = [];
+  const blocks: string[] = [];
+  for (const { name, people } of named) {
+    const found = await findMessages(sql, scope, { people, limit: LATEST_ROWS, ...(asked.length ? { source: asked } : {}) }, { zone: i.zone });
+    const fresh = found.messages.filter((m) => !i.seen.has(`latest:${m.id}`));
+    const newest = found.messages[0];
+    // The newest one's thread in order; a message listed above is named, not repeated.
+    const thread = newest && fresh.includes(newest) && newest.thread_size > 1
+      ? [...(await threadAround(sql, scope, newest)).messages, newest].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id)) : [];
+    const told = (m: FoundMessage): boolean => fresh.some((f) => f.id === m.id);
+    const none = `latest-none:${name}:${asked.join(',')}`;
+    if (!fresh.length && (found.messages.length || i.seen.has(none))) continue;
+    const who = people.map((p) => `${p.name} (${[p.profile ?? 'no profile', p.last_at ? `last message ${clock.format(new Date(p.last_at))}` : '',
+      p.sources.length ? `on ${p.sources.join(', ')}` : ''].filter(Boolean).join('; ')})`).join(', ');
+    const head = people.length > 1 ? `"${name}" may be any of ${people.length} people: ${who}. Each message says whose it is.` : `"${name}" is ${who}.`;
+    if (!found.messages.length) {
+      ids.push(none);
+      blocks.push([`<latest from="${name}"${asked.length ? ` source="${asked.join(' ')}"` : ''}>`, head, `No message from them${on} is recorded.`,
+        '</latest>'].join('\n'));
+      continue;
+    }
+    ids.push(...fresh.map((m) => `latest:${m.id}`), ...thread.filter((m) => !told(m)).map((m) => `latest:${m.id}`));
+    blocks.push([`<latest from="${name}"${asked.length ? ` source="${asked.join(' ')}"` : ''}>`, head,
+      `Their newest messages${on} not yet shown in this conversation, newest first, whole (message_find reads more; memory_get <id> reads one with its thread):`,
+      ...fresh.map((m) => latestLine(m, clock)),
+      ...(thread.length ? ['The newest one\'s thread, oldest first:', ...thread.map((m) => (told(m)
+        ? `- [event ${m.id}] ${clock.format(new Date(m.at))} · ${m.author ?? 'unknown'}: (above)` : latestLine(m, clock)))] : []),
+      '</latest>'].join('\n'));
+  }
+  return { block: blocks.join('\n\n'), ids };
+}
+
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
   pack: readonly string[]; clock?: { now: Date; zone: string }; explain?: RecallExplain }): Promise<Recall> {
   const seen = new Set(await recalledInThread(sql, i));
   const scope = { agentId: i.agentId, domain: i.domain, text: i.text, threadId: i.threadId,
     ...(i.explain ? { explain: i.explain } : {}) };
-  if (!i.clock || i.agentId !== 'main') return recallFor(sql, { ...scope, seen, pack: i.pack });
+  // The named person's newest messages (D-430), for every agent, before what search found.
+  const latest = await latestBlock(sql, { agentId: i.agentId, domain: i.domain, text: i.text, seen, zone: i.clock?.zone ?? 'UTC' });
+  if (!i.clock || i.agentId !== 'main') {
+    const r = await recallFor(sql, { ...scope, seen, pack: i.pack });
+    return latest.block === '' ? r : { block: [latest.block, r.block].filter(Boolean).join('\n\n'), ids: [...latest.ids, ...r.ids] };
+  }
 
   const { now, zone } = i.clock;
   const day = localDate(now, zone);
@@ -296,8 +414,9 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
   const block = (rows: typeof events, entries: typeof journal, people: typeof profiles, state: string) => [
     people.length ? ['<profiles>', ...people.map((p) => p.text), '</profiles>'].join('\n') : '',
     entries.length ? ['<journal>', ...entries.map((j) => `[${j.id}] ${j.text}`), '</journal>'].join('\n') : '',
-    experienceBlock(rows, zone), hits.block, state,
+    experienceBlock(rows, zone), latest.block, hits.block, state,
   ].filter(Boolean).join('\n\n');
   return { block: block(fresh, updates, newlyNamed, situation.block), freshBlock: block(events, journal, profiles, freshSituation.block),
-    ids: [...hits.ids, ...newlyNamed.map((p) => p.id), ...fresh.map((x) => `today:${x.id}`), ...updates.map(key), ...situation.ids] };
+    ids: [...hits.ids, ...newlyNamed.map((p) => p.id), ...fresh.map((x) => `today:${x.id}`), ...updates.map(key), ...situation.ids,
+      ...latest.ids] };
 }

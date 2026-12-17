@@ -7,7 +7,8 @@
 //   postCards      the outbox tick: one notification (kind `send`, dedup `send:<draft id>`) per waiting card without one,
 //                  in the Main topic (the cockpit renders it, cockpit/review.ts); a crash between the card and its post
 //                  is posted by the next tick. A decision whose reply is due now (respond_by): at once, focus included;
-//                  held only by off and quiet hours (INTERFACE §11.3). The web inbox lists every waiting card anyway
+//                  held only by off and quiet hours (INTERFACE §11.3). The web inbox lists every waiting card anyway.
+//                  A card the owner's turn in a web cockpit thread wrote is shown inline there: logged, never pushed
 //   redraftStage   the `send.redraft` job: message_draft's redo (gate/drafts.ts) on the card's draft with the stored
 //                  feedback, run by the Writer step (orch/writer.ts) under the draft's own session, then replaceCard.
 //                  A re-run finds the stored version (draftMessage dedups the redo) and the replaced card
@@ -72,10 +73,21 @@ export async function ownerTap(deps: { sql: Sql; gate: GateDeps; now: () => Date
 /** The outbox tick's part: every waiting card without a notification gets one (Main topic; the cockpit renders it). */
 export async function postCards(deps: Pick<OrchDeps, 'sql' | 'now' | 'gate' | 'steps' | 'log'>): Promise<number> {
   let n = 0;
-  for (const id of await unpostedCards(deps.sql)) {
+  const ids = await unpostedCards(deps.sql);
+  if (ids.length === 0) return 0;
+  // A card the owner's own turn in a web cockpit thread wrote (D-434, the activation gate/review.ts THREAD_DRAFTS
+  // reads) is shown inline on that thread, where the owner asked for it, and in the web inbox: its row is only logged
+  // (tier silent), never pushed to the devices or Telegram while they look at it.
+  const inThread = new Set((await deps.sql<{ id: string }[]>`
+    SELECT d.id::text FROM message_drafts d
+      JOIN messages m ON m.author = 'owner' AND d.activation = 'run:' || d.agent_id || ':message:' || m.id::text
+      JOIN threads t ON t.id = m.thread_id AND t.agent_id = d.agent_id AND t.surface = 'app'
+    WHERE d.id = ANY(${ids}::uuid[])`).map((r) => r.id));
+  for (const id of ids) {
     // A decision whose reply is due now: delivered at once, also in focus; held only by off and quiet hours (§11.3).
-    const r = await notify(notifierDeps(deps), { kind: 'send', tier: 'decide', dedupKey: `send:${id}`, respondBy: deps.now(),
-      body: { what: 'A message draft waits for your review.' } });
+    const r = await notify(notifierDeps(deps), inThread.has(id)
+      ? { kind: 'send', tier: 'silent', dedupKey: `send:${id}`, body: { what: 'A message draft waits for your review in its thread.' } }
+      : { kind: 'send', tier: 'decide', dedupKey: `send:${id}`, respondBy: deps.now(), body: { what: 'A message draft waits for your review.' } });
     if (r) n++;
   }
   return n;

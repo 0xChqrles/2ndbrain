@@ -86,8 +86,13 @@ class ToolError extends Error {
   override name = 'ToolError';
 }
 
-/** Runs a tool; resolves its stdout. Rejects with "<tool> exit <code>" only (stderr is never surfaced: it can carry URLs). */
-function runTool(cmd: string, args: readonly string[], o: { env?: NodeJS.ProcessEnv; stdoutFile?: string; stdinFile?: string;
+/**
+ * Runs a tool; resolves its stdout. Rejects with "<tool> exit <code>" only (stderr is never surfaced: it can carry URLs).
+ * A tool may exit before reading all of `stdinFile` (`pg_restore --list` reads only the TOC): the write then fails with
+ * EPIPE, which must not crash the process (it did, with a 1 GB dump, and left the scratch database behind). The tool's
+ * exit code decides; an unreadable stdin file is a failure of its own.
+ */
+export function runTool(cmd: string, args: readonly string[], o: { env?: NodeJS.ProcessEnv; stdoutFile?: string; stdinFile?: string;
   label: string; log?: Logger }): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, [...args], { env: o.env ?? process.env, stdio: [o.stdinFile ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
@@ -97,11 +102,19 @@ function runTool(cmd: string, args: readonly string[], o: { env?: NodeJS.Process
     if (sink) child.stdout?.pipe(sink);
     else child.stdout?.on('data', (b: Buffer) => { if (out.length < 1_000_000) out += b.toString('utf8'); });
     child.stderr?.on('data', (b: Buffer) => { errBytes += b.length; });
-    if (o.stdinFile && child.stdin) createReadStream(o.stdinFile).pipe(child.stdin);
+    let stdinFailed = false;
+    if (o.stdinFile && child.stdin) {
+      const stdin = child.stdin;
+      const src = createReadStream(o.stdinFile);
+      stdin.on('error', () => { src.destroy(); });
+      src.on('error', () => { stdinFailed = true; stdin.destroy(); });
+      src.pipe(stdin);
+    }
     child.once('error', (err) => reject(new ToolError(`${o.label} ${(err as NodeJS.ErrnoException).code ?? 'spawn failed'}`)));
     child.once('close', (code) => {
       const done = (): void => {
-        if (code === 0) resolve(out);
+        if (stdinFailed) reject(new ToolError(`${o.label} stdin unreadable`));
+        else if (code === 0) resolve(out);
         else {
           o.log?.warn('tool failed', { tool: o.label, code: code ?? -1, stderr_bytes: errBytes });
           reject(new ToolError(`${o.label} exit ${code ?? 'signal'}`));
@@ -164,8 +177,9 @@ export async function backup(c: BackupConfig, sql: Sql): Promise<BackupResult> {
     // the restore test compares counts as "at least".
     const state = await readManifestState(sql);
     const tmpDump = join(spool, 'sbrain.dump.tmp');
-    await runTool(c.pgDump ?? 'pg_dump', ['--format=custom', '--no-owner', '--no-acl', `--dbname=${c.dbUrl}`],
-      { stdoutFile: tmpDump, label: 'pg_dump', log: c.log });
+    // --file, not stdout: a seekable archive records each entry's data offset, so pg_restore can read it out of order.
+    await runTool(c.pgDump ?? 'pg_dump', ['--format=custom', '--no-owner', '--no-acl', `--file=${tmpDump}`, `--dbname=${c.dbUrl}`],
+      { label: 'pg_dump', log: c.log });
     renameSync(tmpDump, join(spool, 'sbrain.dump'));
     const dump = join(spool, 'sbrain.dump');
     const manifest: Manifest = { format: 1, instance: c.instance, at: new Date().toISOString(), ...state,
@@ -212,7 +226,8 @@ export interface RestoreResult {
 
 /**
  * The restore test (sbrain restore-test; weekly). The scratch database `sbrain_restore_<hex>` is created on the same
- * server (the instance role needs CREATEDB, as for replay and selftest) and always dropped.
+ * server (the instance role needs CREATEDB, as for replay and selftest) and always dropped; one an earlier run left
+ * (a crash, or `--keep`) is dropped when the next run starts.
  */
 export async function restoreTest(c: BackupConfig, sql: Sql, o: { keep?: boolean } = {}): Promise<RestoreResult> {
   const started = Date.now();
@@ -223,6 +238,7 @@ export async function restoreTest(c: BackupConfig, sql: Sql, o: { keep?: boolean
   let created = false;
   let snapshot: string | null = null;
   try {
+    await dropLeftovers(c);
     const snaps = JSON.parse(await restic(c, ['snapshots', '--json', '--tag', 'sbrain', '--host', c.instance, '--latest', '1'],
       'restic snapshots')) as { short_id?: string; id?: string }[];
     const latest = snaps.at(-1);
@@ -250,13 +266,14 @@ export async function restoreTest(c: BackupConfig, sql: Sql, o: { keep?: boolean
       // Extensions are a superuser's (provision.sh installs them in template1, so every new database has them): the
       // dump's EXTENSION and COMMENT ON EXTENSION entries would fail for the instance role. They are left out of the
       // restore list, and any extension the scratch database lacks (a server without the template1 set) is created.
-      const toc = await runTool(c.pgRestore ?? 'pg_restore', ['--list'], { stdinFile: dump, label: 'pg_restore --list', log: c.log });
+      // The dump is a file argument, never stdin: `--list` stops after the TOC (an early exit on a pipe was EPIPE).
+      const toc = await runTool(c.pgRestore ?? 'pg_restore', ['--list', dump], { label: 'pg_restore --list', log: c.log });
       const { list, extensions } = filterRestoreList(toc);
       for (const ext of extensions) await copy`CREATE EXTENSION IF NOT EXISTS ${copy(ext)}`;
       const listFile = join(work, 'restore.list');
       writeFileSync(listFile, list, { mode: 0o600 });
       await runTool(c.pgRestore ?? 'pg_restore', ['--no-owner', '--no-acl', '--exit-on-error', `--use-list=${listFile}`,
-        `--dbname=${url.toString()}`], { stdinFile: dump, label: 'pg_restore', log: c.log });
+        `--dbname=${url.toString()}`, dump], { label: 'pg_restore', log: c.log });
       const state = await readManifestState(copy);
       add('migration version matches', state.migration === manifest.migration, `${state.migration} (manifest ${manifest.migration})`);
       const short = Object.entries(manifest.counts).filter(([t, n]) => (state.counts[t] ?? -1) < n);
@@ -285,6 +302,27 @@ export async function restoreTest(c: BackupConfig, sql: Sql, o: { keep?: boolean
       await a.unsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => undefined);
       await a.end();
     }
+  }
+}
+
+/**
+ * Scratch databases a crashed restore test left behind (its `finally` never ran). Dropped without FORCE: one still in
+ * use (a restore test running now, another instance's on the same server) refuses and is left alone.
+ */
+async function dropLeftovers(c: BackupConfig): Promise<void> {
+  const a = postgres(c.dbUrl, { max: 1, onnotice: () => {} });
+  try {
+    const rows = await a<{ datname: string }[]>`
+      SELECT datname FROM pg_database WHERE datname LIKE 'sbrain_restore_%' AND datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)`;
+    for (const r of rows) {
+      if (!/^sbrain_restore_[0-9a-f]+$/.test(r.datname)) continue;
+      try {
+        await a.unsafe(`DROP DATABASE IF EXISTS ${r.datname}`);
+        c.log.info('restore test: dropped a leftover scratch database', { db: r.datname });
+      } catch { /* in use: a live restore test */ }
+    }
+  } finally {
+    await a.end();
   }
 }
 

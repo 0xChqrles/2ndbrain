@@ -60,6 +60,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return null;
     case 'send_mode':
       return v === 'review' || v === 'auto' ? null : '"review" or "auto"';
+    case 'autonomy':
+      return v === 'pull' || v === 'push' ? null : '"pull" or "push"';
     case 'heartbeat_minutes':
       return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'a whole number of minutes, 1 or more';
     case 'rollover_ratio':

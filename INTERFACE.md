@@ -53,11 +53,55 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed; *amended by D-353:* the review cards of send mode review, "Drafts to review", §11.2). A read-only card page; Threads, with reply and end; Controls: status, focus, send mode (D-353), halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Look (D-415).** One design system for every page, in `sbrain/src/cockpit/web/design.ts`: a near-black ground, hairlines, short uppercase labels, panels with corner ticks, dotted lines for measurements and time, and one signal orange for the current place, the main action and what needs the owner. Teal, yellow and crimson mean ok, warning and error, always next to a word. The same drawing on warm paper under `prefers-color-scheme: light`. Text is sized for reading (a 17px root, no label under 11px, secondary text at 4.5:1 or better on the ground; D-416). System fonts only, no image but six line icons served from code at `/i/<name>.svg` and used as CSS masks. A page title is two-tone: the name, then the state in grey ("Inbox 2 drafts to review").
-- **Shell (D-415).** From 64rem wide, a left rail: the mark, the four sections (Inbox with the number of drafts to review, Threads, Knowledge with its own views nested under it, Controls) and, at the bottom, the system's state (running or halted, the mode, held and window-waiting counts), which links to Controls. Narrower, a top bar with the state, a fixed bottom tab bar for the four sections, and Knowledge's views as a strip under the top bar. Pairing and error pages have no shell.
+- **Shell (D-415; amended by D-428).** From 64rem wide, a left rail: the mark, the five sections (Ask, the quick answers at `/quick`; Inbox with the number of drafts to review; Threads; Knowledge with its own views nested under it; Controls) and, at the bottom, the system's state (running or halted, the mode, held and window-waiting counts), which links to Controls. Narrower, a top bar with the state, a fixed bottom tab bar for the five sections (each a fifth of a 390px phone, its label on one line), and Knowledge's views as a strip under the top bar that scrolls sideways. Pairing and error pages have no shell.
 - **Comforts (D-415).** Send and Drop are one tap on a review card; editing the text and asking for a rewrite open in place (`<details>`, one at a time per card). Focus lengths and the send mode are one-tap buttons. The reply box of a conversation stays at the bottom of the screen. The cockpit's one script also submits a form on Cmd/Ctrl+Enter, grows a text box with its content and opens a conversation at its last message. Every control still works without the script. Motion is short and stops under `prefers-reduced-motion`.
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3 (*amended by D-406:* the knowledge browser is built, below).
+
+**A running turn, live, and Stop (D-434).** The thread page has no meta refresh (`cockpit/web/thread.ts`). While an
+owner turn is queued or running it shows a live box: `GET /thread/<id>/live?v=<version>` is a server-sent event stream
+for the paired device's cookie. It waits for the turn in the live view (`orch/turnlive.ts`), then sends `start`, the
+buffer so far, `tool` (the step's label) and `text` (each whole text block, as the driver reports it, not token by
+token), and `done` once the reply is stored. Every second it reads the thread's version (last message, closed, last
+turn failed, the cards and their states) and sends `stale` when it differs from the page's; either event ends the
+stream, and a ping goes every 15 s. On `done` or `stale` the page fetches itself and swaps its view in place, keeping
+what the owner typed and which boxes are open, and waits while the owner types in a card. The composer and the cards'
+edit boxes are kept in the browser's storage until their text is used; the forms post with fetch, and a lost
+connection keeps the text and says so. The stream is closed while the tab is hidden and catches up when the tab is
+visible again, the network is back or the browser restores the page. Stop (`POST /thread/<id>/stop`, form token, same
+origin) shows only while a turn runs and answers `stopping`, `not_running` (nothing running, a queued turn included)
+or `no_live` (`sbrain cockpit web` alone): the turn ends with the "Stopped" reply and is never run again. Without the
+script a Reload link shows the stored state. The review cards a turn of this thread made (`threadCards`, gate/review.ts:
+activation `run:<agent>:message:<an owner message of this thread>`, superseded ones left out) appear after the reply of
+the turn that wrote them, with Send, Edit, Redo and Drop; a card sent, sent in the owner's words or dropped stays as
+one quiet line. After a tap the page comes back to the thread (`back`, accepted only as `/thread/<uuid>`, else `/`).
+The Threads page starts a conversation with one button per agent or project (main, then the projects, then the other
+agents) and a mode that defaults to discuss, so a new conversation is two taps from any page.
+
+**Ask: quick answers on `/quick` (D-428; `cockpit/web/quick.ts`).** The first entry of the navigation, and a
+home-screen app of its own: the page links `/quick.webmanifest` (`start_url` `/quick`, title "Ask"). At the top a large
+field for typing, pasting or dictating, with project chips ("Everything", then each project with a repository); below
+it the latest messages (`latestAsks`: Slack, Telegram and WhatsApp, "Asking you" first, then "Latest", with Older and
+Newer pages; the cockpit's own Telegram chats are never listed). Each message is a submit button of the Ask form, so a
+tap asks with that message, the chip and what the field holds (the owner's instruction, "say no politely"; an empty
+field asks for their reply), with or without the script, and the page says so above the list; a question takes two taps. `?q=` fills the field and never asks; `?go=1` has the
+page's script ask once and drop the parameter (an Apple Shortcut's dictation, `deploy/README.md`); a GET never calls
+a model. `POST /quick/ask` (JSON, the form token in `X-CSRF`, same origin) answers with a server-sent event stream:
+`delta` events, then `done` (the answer's id, its text, whether it can be sent, the times to the first words and to
+the whole answer) or `error` (a reason and a sentence). The answer is shown in large type with "first words X s ·
+whole answer Y s" under it, measured in the browser. Under it, in a row that stays on screen above the tabs while a
+long answer runs past it: Copy; Send, only for Slack and Telegram (`POST
+/quick/send`: the quick draft, then the review card's Send, at most once); a follow-up field ("Again"), in the same
+warm process, emptied only once its answer is done (a failed follow-up keeps the earlier answer, its actions and the
+typed text, with the error under them); "Go deeper" (`POST /quick/deeper`), which opens a cockpit thread with the chip's Lead (`main` for
+Everything) and posts one owner message rebuilt on the server from the stored answers: the question, the quoted
+message, the follow-ups and the last answer. When nothing can answer, the page says why before the owner asks and
+again on a refused ask: serve is not running (the standalone cockpit has no pool), the system is halted, or no Claude
+lane is open, with the time it reopens (a read-only pick, no model call); the question stays in the field and in the
+browser's storage until it is answered. Without the script the same forms post to `/quick` (the whole answer, then
+the page), `/quick/send` and `/quick/deeper`. Nothing here pushes a notification, and nothing is sent without the
+owner's tap.
 
 **Knowledge section (issue #103, D-406 to D-411).** An entry of the cockpit's navigation, between Threads and Controls
 (`/knowledge`, `sbrain/src/cockpit/web/knowledge/`). The owner uses it to
@@ -67,8 +111,10 @@ page is a shareable URL within the instance. Links keep the reader's place: quer
 the stored language. Stored text, quotes and scripts are shown exactly as stored, escaped, and times use the owner's
 zone. Browsing makes no model call.
 
-**Optional review conversation (D-418).** The paired snapshot preview can offer a French question form at
-`/knowledge/ask`. A GET shows the current device’s conversation and refreshes while an answer is pending.
+**Optional review conversation (D-418; in the cockpit itself, D-435).** The paired snapshot preview, and serve's cockpit on
+the live memory, offer a question form at `/knowledge/ask`, in English as the rest of the section (the preview's was
+French before D-435); the next question's field is right under the latest answer, and the check of an expected message
+("A message you expected in this answer?") after it. A GET shows the current device’s conversation and refreshes while an answer is pending.
 A form POST submits once or starts a new conversation and redirects to the URL without a fragment.
 Pending turns offer a manual refresh link. A GET never resubmits the question. Owner clarifications
 are separate from numbered citations (D-419). The Google plan receives the question, selected history,
@@ -81,6 +127,17 @@ Show the directory size, excerpts
 in the current request and additional lookup count. A source opens a section or an original record.
 A snapshot switch or server restart clears the in-memory discussion. No messages enter the live thread,
 the knowledge repository or the outbox. [UNVERIFIED] Answer quality on the owner’s questions.
+
+**The conversation on the live memory (D-435, amends D-418).** The cockpit itself serves the same conversation at
+`/knowledge/ask` ("Conversation" in Knowledge's views; `knowledge/conversation.ts`). Each question is read at
+`knowledge/` HEAD as it is when asked, from git objects, never the working tree, with the live database for its
+records; a commit is picked up by the next question and the conversation, kept in serve's memory per device, goes on
+across it. The model calls are serve's agy step engine on the Gemini plan (absorb's model, low thinking, one meter
+token per reading). A halt or a pause refuses a question before any call and between calls, a halt kills a reading's
+agy process, and serve's stop kills a reading still running. A forget drops every conversation at the next visit.
+With serve stopped (`sbrain cockpit web` alone) the page answers 503 and says so; a question typed into a page left
+open, or refused as stale or while an answer runs (409), is shown back. The live page has no people directory: that is
+prepared offline per snapshot with model calls.
 
 **Verified readings (issue #105, D-423, D-424, D-426).** `snapshotChat` (`knowledge/ask-web.ts`) mounts the conversation with the
 dated view of its snapshot (MEMORY §8.6). Each paragraph says how it is known: nothing for a fact, else “Déduction”,
@@ -175,7 +232,7 @@ type Notification = {
 
 Over-length fields are rejected. The runner retries once, then falls back to a deterministic template.
 
-**Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
+**Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`, or `decide` while `brief_time` is off, D-432), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
 
 **Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** *Withdrawn in v2 ("no rendering hygiene"
 above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 history.* Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
@@ -292,6 +349,13 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
 - **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip add|remove <handle>` (D-322), and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the key and audits the old and new values. An after-hours sender is set with `sbrain settings` (no Telegram command yet). Any owner message is parsed, forwarded ones included, and a backlog from while the cockpit was down is processed; only a `/halt` or `/resume` older than 10 minutes is not acted on, since replayed late it would undo one made meanwhile (D-322).
 - **Feedback** is a second row of callback buttons on every action card and alert (👍 👎 Later · Not at all · Sooner; plain alerts also get Not needed). Each tap records a `notification_feedback` row and decides nothing.
 
+- **Pull mode (D-427).** With `autonomy` at `pull`, an agent's own note (kind `agent`) written by a heartbeat run, or by
+  an inbound session the owner did not start, becomes delivery `log` with reason `pull`, never pushed: in `notify()`
+  for a new row and for one an earlier attempt left undelivered, and in the due tick before it selects what is due,
+  under a halt too, so a note written before the switch is logged rather than delivered late. An inbound session the
+  owner started (Handle on a brief item, or a message that stopped a send they had queued) still reaches them, and so
+  do owner turns, missions and their reports, system alerts, send failures, review cards and recaps.
+
 - **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
 
 ### 11.4 Owner-tunable attention settings (no signed commits) — D-30
@@ -315,6 +379,11 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - *Added (D-353):* `send_mode`, `"review"` (absent: review) or `"auto"`: whether a message to someone else waits on a
   review card (§11.2) or goes out at once. `/send review|auto`, the web Controls, `sbrain send-mode`, or
   `sbrain settings set send_mode '"auto"'`. The synthetic world seeds `auto` (its replies only reach the sim outbox).
+- *Added (D-427):* `autonomy`, `"pull"` or `"push"` (absent, or any other value: push). Pull is how the owner asked
+  to work (2026-12-17): agents act when the owner asks; nothing tells the owner about a message they received.
+  No heartbeat wake, no inbound session for an ask, no Q-read of other people's messages, background notes logged
+  (§11.3, ARCHITECTURE §7.6). Owner attention, not a limit: a session the owner starts has every tool, as before.
+  `sbrain settings set autonomy '"pull"'`.
 
 ### 11.5 Briefs and visible silence
 
@@ -434,6 +503,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   to someone else or to a whole channel (the triage marks them `none`, §7.6; asks stored with triage `brief` and reason
   `addressee:other` or `addressee:group` before D-359 are skipped by the selection). An undated owner commitment whose
   follow-up is due reads `à faire`.
+- **No brief, and the system's alerts (D-432).** With `brief_time` `off`, alerts 1 and 2 (failed jobs or an overdue
+  dead man; a source down) get tier `decide` and arrive at the next decision window, since no brief would ever list
+  them; alerts 3 and 4 stay interrupts.
 - **Where the owner was** (D-386, from the location source of D-385): not in the brief. `sbrain location
   [today|yesterday|<YYYY-MM-DD>] [--days <n>]` (the n days ending with that day) prints each day in the owner's time
   zone: its stays (one place held 10 minutes or more, named by the phone's region, else a region defined on the phone

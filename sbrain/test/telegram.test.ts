@@ -355,8 +355,11 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 2, incomplete: [ALEX.peer] });
     expect(waited).toBe(true);
     expect(await cursor(historyCursorKey(ALEX.peer))).toBeNull();
+    // The read resumes where it stopped (its walk row, D-430): only the page it never reached is fetched.
     f.history = read;
-    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 1, duplicates: 2, incomplete: [] });
+    f.historyCalls.length = 0;
+    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 1, duplicates: 0, incomplete: [] });
+    expect(f.historyCalls[0]).toEqual({ peer: ALEX.peer, minId: 0, offsetId: 4 });
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('9');
     f.chats[0]!.messages.push(msgItem(ALEX, 10, 1796115650));
     const abort = new AbortController();

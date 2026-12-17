@@ -31,6 +31,7 @@ import { isClaudeLane } from '../core/lanes.js';
 import { l0Directives } from '../gate/claims.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { controlLevel } from '../gate/halt.js';
+import { getAutonomy } from '../gate/settings.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { loadAttention } from './notifier.js';
 import { ownerConversationDomain } from './ownerturn.js';
@@ -154,7 +155,7 @@ export function heartbeatMinutes(v: unknown): number {
 }
 
 export type HeartbeatTickResult =
-  | { status: 'not_due' | 'halted' }
+  | { status: 'not_due' | 'halted' | 'pull' }
   | { status: 'empty' | 'unchanged' | 'woke'; id: string; items: number };
 
 /** One tick of the heartbeat timer (see the header). Never calls a model; at most one row per due tick. */
@@ -164,6 +165,9 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
   // An autonomous activation: none under a halt or a pause (D-196). Quiet hours and mode `off` hold what the main agent
   // tells the owner (the notifier), never its work (D-322).
   if (await controlLevel(sql, deps.gate.haltSentinel) !== 'none') return { status: 'halted' };
+  // Pull mode (D-427): the owner starts the agents, so no wake and no row (heartbeats.reason's CHECK knows only
+  // empty/unchanged/woke). A later switch to push digests everything since the last row on its first tick.
+  if (await getAutonomy(sql) === 'pull') return { status: 'pull' };
   const [setting] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'heartbeat_minutes'`;
   const intervalMs = heartbeatMinutes(setting?.value) * 60_000;
   const r = await sql.begin(async (tx): Promise<HeartbeatTickResult> => {
@@ -230,6 +234,11 @@ export async function heartbeatStage(deps: OrchDeps, heartbeatId: string, signal
   if (!h) throw new PermanentJobError('heartbeat not found');
   if (!h.woke) return;
   const state = await activationState(sql, HEARTBEAT_AGENT, 'heartbeat', heartbeatId);
+  // A wake queued before the owner switched to pull mode (D-427) is not run: no background session in pull mode.
+  if (state === 'none' && await getAutonomy(sql) === 'pull') {
+    deps.log?.info('heartbeat: pull mode, the wake is not run', { heartbeat: heartbeatId });
+    return;
+  }
   if (state === 'attempted') {
     deps.log?.warn('heartbeat session interrupted earlier: not run again', { heartbeat: heartbeatId });
     return;

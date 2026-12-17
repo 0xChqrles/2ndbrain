@@ -92,6 +92,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           project bootstrap <name>   a conversation with pl:<name> that writes its project memory from the repo and
+                            the recorded messages (system/prompts/project-bootstrap.md); serve runs it
            knowledge sync      one sync of knowledge/ with SBRAIN_KNOWLEDGE_REMOTE now (serve does it every 5 min
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
@@ -100,7 +102,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             --account <ref> --domain work|personal [--scope <s>]   register a real source (D-260): its
                             events are triaged; scope project:<name> (default: main). gmail and google_calendar:
                             --account is the sign-in's label; owntracks: the phone's <user>/<device> (D-385).
-                            source list: every source
+                            source list: every source; source slack titles: names the Slack conversations (D-430)
            google login <label> [--mail-readonly] [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
                             (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
                             opened on any browser, the redirect caught on 127.0.0.1:<port> (8793; an SSH tunnel) or its
@@ -120,6 +122,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            absorb retrospective [--dry-run]   plan a cross-source GPT review after historical extraction (D-392)
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
                             of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
+           absorb covered --sources <id,…> --by <commit> [--dry-run]   record the history the rebuild read as
+                            absorbed, per message, with serve stopped (D-429)
+           absorb sleep           the root's sleep now: queue its curator job (or move a postponed one to now) (D-433)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
@@ -471,11 +476,14 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   }
   const { loadInstanceConfig, readCredential, systemDirPath } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
   const cfg = loadInstanceConfig();
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
-      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg), knowledgeDir: cfg.knowledgeDir });
+      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg), knowledgeDir: cfg.knowledgeDir,
+      gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() } });
   } finally {
     await sql.end();
   }
@@ -647,7 +655,11 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       const { readTokenFile } = await import('../conn/google/oauth.js');
       return readTokenFile(cfg.googleTokenDir, label).then((f) => f.email, () => null);
     };
-    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn }) : runRoute(argv, sql, io));
+    const slackWeb = async () => {
+      const { fetchSlackWebApi } = await import('../conn/slack/web.js');
+      return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg) });
+    };
+    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn, slackWeb }) : runRoute(argv, sql, io));
   } finally {
     await sql.end();
   }

@@ -40,7 +40,8 @@ export function leadDefinition(i: Pick<AddProjectInput, 'name' | 'domain' | 'tem
   return { file: i.template.file, template_sha: i.template.sha, project: i.name, domain: i.domain };
 }
 
-const leadDefSha = (def: JsonObject): string => sha256(canonicalJson(def)).toString('hex');
+/** A Lead row's def_sha: over its whole definition, the template's hash included (orch/agents.ts refreshes it at boot). */
+export const leadDefSha = (def: JsonObject): string => sha256(canonicalJson(def)).toString('hex');
 
 /**
  * Upserts a Project Lead's row (role `lead`, runtime `agent`, D-275, D-277), active.

@@ -18,6 +18,7 @@ import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import type { Now } from '../core/clock.js';
 import { crashPoint } from '../core/crash.js';
+import { getAutonomy } from '../gate/settings.js';
 import { addDays, DEFAULT_DECISION_WINDOWS, localParts, weekday, zonedTime } from './deadline.js';
 import type { NotificationKind, Notifier, Tier } from './ports.js';
 
@@ -350,6 +351,40 @@ interface Row {
   reason: string | null;
 }
 
+/**
+ * Pull mode (D-427): an agent's own note (kind `agent`) written by a background session is logged, not delivered. A
+ * background session is a heartbeat wake, or an inbound session the owner did not start: one the owner started (a
+ * brief ask they tapped Handle on, or a message that stopped a send they had asked for) reaches them as before. Notes
+ * from owner turns, missions and their reports, and every other kind (system alerts, send failures, review cards,
+ * recaps) are untouched. `n` is the notifications row.
+ */
+function backgroundNote(tx: Db) {
+  return tx`n.kind = 'agent' AND EXISTS (
+    SELECT 1 FROM runs r WHERE r.session_id::text = n.body->>'session'
+      AND (r.trigger_kind = 'heartbeat'
+        OR (r.trigger_kind = 'inbound'
+          AND NOT EXISTS (SELECT 1 FROM brief_items b WHERE b.event_id = r.trigger_ref AND b.outcome = 'handled')
+          AND NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.event_id = r.trigger_ref AND s.stage = 'normalize'
+                            AND jsonb_array_length(coalesce(s.result->'invalidated', '[]'::jsonb)) > 0))))`;
+}
+
+/**
+ * In pull mode, the undelivered rows among `ids` written by a background session become `log` (a brief's too: it
+ * would come back in the next brief); or, for deliverDue, every such row it would deliver by then (the rows it
+ * selects, never the brief's, which keep `delivered_at` null for ever and would be scanned on every tick).
+ */
+async function logBackgroundNotes(tx: Db, which: { ids: string[] } | { dueBy: Date }): Promise<string[]> {
+  if (await getAutonomy(tx) !== 'pull') return [];
+  const rows = await tx<{ id: string }[]>`
+    UPDATE notifications n SET delivery = 'log', reason = 'pull'
+    WHERE n.delivered_at IS NULL
+      AND ${'ids' in which ? tx`n.id = ANY(${which.ids}::uuid[]) AND n.delivery IN ('now', 'window', 'held', 'collapsed', 'brief')`
+        : tx`n.deliver_at <= ${which.dueBy} AND n.delivery IN ('now', 'window', 'held', 'collapsed')`}
+      AND ${backgroundNote(tx)}
+    RETURNING n.id`;
+  return rows.map((r) => r.id);
+}
+
 /** The notifier serializes its decisions (one row per key, the stack line written once) under one lock. */
 const NOTIFIER_LOCK = 0x736e6f74; // 'snot'
 
@@ -363,10 +398,7 @@ const clip = (s: string | undefined): string | undefined => (s === undefined ? u
  */
 export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ id: string; delivery: Delivery; tier: Tier; delivered: boolean } | null> {
   const now = deps.now();
-  const row = await deps.sql.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(${NOTIFIER_LOCK})`;
-    const existing = await findExisting(tx, input);
-    if (existing) return existing;
+  const insert = async (tx: Db): Promise<{ id: string; delivery: Delivery; tier: Tier; delivered_at: Date | null } | null> => {
     const a = await loadAttention(tx, deps.timeZone);
     const st = await loadOwnerState(tx, a, now);
     const d = decide({ tier: input.tier, byAgent: input.kind === 'agent', systemCritical: input.systemCritical === true,
@@ -384,7 +416,14 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
               ${input.respondBy ?? null}, ${input.senderId ?? null}, ${body === null ? null : tx.json(body)},
               ${input.ownerInitiated === true}, ${input.systemCritical === true}, ${input.dedupKey ?? null}, ${input.topic ?? null})
       ON CONFLICT DO NOTHING RETURNING id`;
-    return r ? { id: r.id, delivery: d.delivery, tier: d.tier, delivered_at: null as Date | null } : await findExisting(tx, input);
+    return r ? { id: r.id, delivery: d.delivery, tier: d.tier, delivered_at: null } : await findExisting(tx, input);
+  };
+  const row = await deps.sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(${NOTIFIER_LOCK})`;
+    const r = await findExisting(tx, input) ?? await insert(tx);
+    // Pull mode (D-427): a background session's note is logged instead (also one an earlier attempt left undelivered).
+    if (r && input.kind === 'agent' && (await logBackgroundNotes(tx, { ids: [r.id] })).length > 0) return { ...r, delivery: 'log' as const };
+    return r;
   });
   if (!row) return null;
   crashPoint('orch.notifier.after_write'); // restart: the caller's re-run finds this row (findExisting), never a second one
@@ -438,6 +477,9 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
   const now = deps.now();
   const plan = await deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${NOTIFIER_LOCK})`;
+    // Pull mode (D-427): background sessions' notes that came due (or were written before the switch) are logged.
+    const logged = await logBackgroundNotes(tx, { dueBy: now });
+    if (logged.length > 0) deps.log?.info('notifications logged: pull mode', { count: logged.length });
     const rows = await tx<Row[]>`
       SELECT n.id, n.kind, n.tier, n.suggested_tier, n.delivery, n.deliver_at, n.delivered_at, n.proposal_id, n.recap_id,
              n.claim_id, n.sender_id, n.respond_by, n.owner_initiated, n.system_critical, n.reason

@@ -27,6 +27,10 @@
 // turn for an older message stops when a newer owner message is there (that message's job answers both). Messages are
 // never refused while the agent answers (D-317): a newer message's turn waits for the running one (its job is deferred),
 // and each reply is placed right after the message it answers, so replies never cross.
+// Live view and Stop (D-434): while a turn runs, its text blocks and tool calls go to the port's live view
+// (orch/turnlive.ts) for the cockpit; the owner's Stop aborts the turn's signal, which kills its session. A stopped turn
+// is recorded on its run (runs.error `stopped`), answered "Stopped" and its job ends done: never retried, never re-run
+// after a restart (§9.8), as a turn a halt killed.
 // A Telegram thread's times all come from the injected clock (gate.now): the owner's message, the agent's reply, the
 // thread's opening and the idle checks (the dev sim clock and the replay harness move it).
 
@@ -302,6 +306,27 @@ export function resumableOn(threadLane: Lane | null, lane: ClaudeLane | undefine
   return lane === undefined || (threadLane ?? 'claude-a') === lane;
 }
 
+/** `runs.error` of an owner turn the owner stopped (D-434): its activation is never run again. */
+export const STOPPED_RUN = 'stopped';
+
+/** The reply sbrain writes for a stopped turn (D-434). */
+export const STOPPED_REPLY = 'Stopped. What I had already done stays done; nothing restarts on its own. Send it again if you still want it.';
+
+/** The failure of a turn the owner stopped: runStep records its name, STOPPED_RUN, as the run's error. */
+class TurnStoppedError extends Error {
+  override readonly name = STOPPED_RUN;
+  constructor() {
+    super('stopped by the owner');
+  }
+}
+
+/** Whether the owner's turn on `messageId` was stopped by the owner and never succeeded since. */
+async function stoppedActivation(sql: Db, agent: string, messageId: string): Promise<boolean> {
+  const rows = await sql<{ status: string; error: string | null }[]>`
+    SELECT status, error FROM runs WHERE agent_id = ${agent} AND trigger_kind = 'message' AND trigger_ref = ${messageId}`;
+  return !rows.some((r) => r.status === 'ok') && rows.some((r) => r.status === 'failed' && r.error === STOPPED_RUN);
+}
+
 /** The owner's reply when Anthropic refuses every Claude lane for their turn (plan L7, D-316): nothing ran, and when it can. */
 export function noLaneReply(until: Date | null, timeZone: string): string {
   return 'Anthropic refuses every configured Claude lane right now (both plans, and the Console key if there is one; '
@@ -359,116 +384,148 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     await plainReply('Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.');
     return;
   }
-  // Rollover (D-345): past the owner's ratio of the window at the thread's last turn, the turns since the previous part
-  // become a part note and this turn starts a fresh session seeded with the parts and the later turns. Only a session
-  // that would be resumed, and only with turns to fold. A re-run of this turn finds its part (keyed on the message).
-  let parts = readParts(t.parts);
-  let threadSession = t.engine_session_id;
-  let rolled: { n: number; tokens: number; window: number } | null = null;
-  if (threadSession !== null && !parts.some((p) => p.message === messageId)) {
-    const since = msgs.slice(0, at).filter((m) => m.seq > partsSeed(parts).uptoSeq);
-    const ctx = since.length > 0 ? await threadContext(sql, threadId, t.agent_id, messageId) : null;
-    if (ctx !== null && rolloverDue(ctx, await rolloverRatio(sql))) {
-      const [p] = t.project_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${t.project_id}`;
-      parts = await rollOver({ sql, gate: deps.gate, picker: deps.picker, log: deps.log, recap: deps.recap,
-        now: () => deps.gate.now?.() ?? new Date() },
-      { threadId, agentId: t.agent_id, project: p?.name ?? null, domain: t.domain, mode: msg.mode ?? t.mode, messageId,
-        since: since.map((m) => ({ seq: m.seq, author: m.author, text: m.text })), ctx });
-      threadSession = null;
-      rolled = { n: parts.length, tokens: ctx.tokens, window: ctx.window };
-      deps.log?.info('owner thread rolled over', { thread: threadId, part: parts.length, tokens: ctx.tokens, window: ctx.window });
-    }
-  }
-  const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
-  // The thread's frozen pack (D-338, D-339): built at its first turn, the stored bytes after (a re-run, a `/mode` switch).
-  // Built here, before the run's row, so a failure is a job retry.
-  const { timeZone } = await loadOwnerSettings(sql, deps);
-  // A new local day starts a fresh engine transcript. The actual dialogue and part
-  // notes are still seeded, but yesterday's automatic observations no longer ride along.
-  const previous = msgs[at - 1];
-  if (t.agent_id === 'main' && previous && localDate(previous.at, timeZone) !== localDate(now, timeZone)) threadSession = null;
-  const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone },
-    threadId);
-  // Recall on the owner's message (D-341): memory the thread has not seen yet (not in its pack, not recalled on an
-  // earlier turn), after the live tail. Code only, before the run's row like the pack.
-  const recall = await turnRecall(sql, { threadId, agentId: t.agent_id, domain: t.domain, messageId, text: msg.text,
-    pack: pack.items, clock: { now, zone: timeZone } });
-  // The conversation so far (D-319): after the last part, whose note stands for the turns before it (D-345).
-  const seed = partsSeed(parts);
-  const history = msgs.slice(0, at).filter((m) => m.seq > seed.uptoSeq).map((m) => ({ author: m.author, text: m.text }));
-  // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
-  // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
-  // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the
-  // thread's own lane kept while it is eligible; with every lane refused by Anthropic the owner is told and nothing runs.
-  let out: z.infer<typeof TurnOutput>;
-  try {
-    out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
-      treeId: messageId, domain: t.domain,
-      originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
-      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length,
-        pack_hash: pack.hash, pack: pack.items, recalled: recall.ids, parts: parts.length,
-        ...(rolled !== null ? { rollover: rolled } : {}) },
-      pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
-    async (auth) => {
-      const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
-      // The thread's engine session is resumed only on its own lane; on another, a fresh session is seeded with the
-      // conversation so far (harness/session.ts), never a resume across lanes (L9).
-      // A lane switch starts fresh with the same seed as a rollover, and writes no part (D-345).
-      let engineSessionId = resumableOn(t.engine_lane, lane) ? threadSession : null;
-      const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-        history, parts: seed.notes, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block, freshRecall: recall.freshBlock ?? recall.block,
-        ...(lane ? { lane } : {}) };
-      const touched = new Set<string>();
-      let compactions = 0;
-      const ask = async (redo: string | null): Promise<string> => {
-        const r = await port.turn({ ...base, redo, engineSessionId });
-        if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
-        if (r.usage) auth.onUsage?.(r.usage);
-        for (const p of r.touched ?? []) touched.add(p);
-        compactions += r.compactions ?? 0;
-        return r.text;
-      };
-      let text = await ask(null);
-      const problems = validateReply(card, text);
-      if (problems.length > 0) {
-        text = await ask(redoInstruction(card, problems));
-        const still = validateReply(card, text);
-        if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
-      }
-      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane,
-        ...(touched.size > 0 ? { touched: [...touched] } : {}), ...(compactions > 0 ? { compactions } : {}) };
-    }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
-  } catch (err) {
-    if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
-    deps.log?.info('owner turn: no lane has room', { thread: threadId, until: err.until?.toISOString() ?? null });
-    await plainReply(noLaneReply(err.until, deps.gate.timeZone));
+  // Nor one the owner stopped (D-434), after a crash or a worker restart between the stop and its reply: its run says so.
+  if (await stoppedActivation(sql, t.agent_id, messageId)) {
+    await plainReply(STOPPED_REPLY);
     return;
   }
-  // The engine compacted the context anyway (D-345): logged, and counted in the run's manifest.
-  if (out.compactions !== undefined) {
-    deps.log?.warn('the engine compacted an owner thread\'s session', { thread: threadId, compactions: out.compactions });
-    await sql`UPDATE runs SET context_manifest = context_manifest || ${sql.json({ compactions: out.compactions })}
-              WHERE agent_id = ${t.agent_id} AND trigger_kind = 'message' AND trigger_ref = ${messageId} AND status = 'ok'`;
-  }
-  // A re-run after a crash here finds the reply and stops above. The thread is pinned to the lane its session lives on.
-  if (out.engine_session_id !== null) {
-    await sql`UPDATE threads SET engine_session_id = ${out.engine_session_id}, engine_lane = ${out.engine_lane ?? null}
-              WHERE id = ${threadId}`;
-  }
-  const text = out.text;
-  // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
-  // Right after the owner's message, before any message queued while the agent answered (D-317). The knowledge files
-  // the turn edited are committed by a job enqueued with the reply (D-342).
-  await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
-    async (tx) => {
-      await enqueueKnowledgeCommit(tx, deps.knowledgeDir, out.touched, `turn:${messageId}`, `thread ${threadId} turn ${msg.seq}`);
-      if (telegram !== null) await enqueueReply(tx, threadId, messageId, telegram);
-    });
-  if (telegram !== null) return; // the telegram.reply job pushes it
+  // The turn's live view and Stop (orch/turnlive.ts): from here to the stored reply, which `done` then follows.
+  const live = port.live?.start(threadId) ?? null;
+  const stopped = (): boolean => live?.signal.aborted === true; // read at each use: the owner stops at any time
   try {
-    await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null });
-  } catch (err) {
-    deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' });
+    // Rollover (D-345): past the owner's ratio of the window at the thread's last turn, the turns since the previous part
+    // become a part note and this turn starts a fresh session seeded with the parts and the later turns. Only a session
+    // that would be resumed, and only with turns to fold. A re-run of this turn finds its part (keyed on the message).
+    let parts = readParts(t.parts);
+    let threadSession = t.engine_session_id;
+    let rolled: { n: number; tokens: number; window: number } | null = null;
+    if (threadSession !== null && !parts.some((p) => p.message === messageId)) {
+      const since = msgs.slice(0, at).filter((m) => m.seq > partsSeed(parts).uptoSeq);
+      const ctx = since.length > 0 ? await threadContext(sql, threadId, t.agent_id, messageId) : null;
+      if (ctx !== null && rolloverDue(ctx, await rolloverRatio(sql))) {
+        const [p] = t.project_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${t.project_id}`;
+        parts = await rollOver({ sql, gate: deps.gate, picker: deps.picker, log: deps.log, recap: deps.recap,
+          now: () => deps.gate.now?.() ?? new Date() },
+        { threadId, agentId: t.agent_id, project: p?.name ?? null, domain: t.domain, mode: msg.mode ?? t.mode, messageId,
+          since: since.map((m) => ({ seq: m.seq, author: m.author, text: m.text })), ctx });
+        threadSession = null;
+        rolled = { n: parts.length, tokens: ctx.tokens, window: ctx.window };
+        deps.log?.info('owner thread rolled over', { thread: threadId, part: parts.length, tokens: ctx.tokens, window: ctx.window });
+      }
+    }
+    const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
+    // The thread's frozen pack (D-338, D-339): built at its first turn, the stored bytes after (a re-run, a `/mode` switch).
+    // Built here, before the run's row, so a failure is a job retry.
+    const { timeZone } = await loadOwnerSettings(sql, deps);
+    // A new local day starts a fresh engine transcript. The actual dialogue and part
+    // notes are still seeded, but yesterday's automatic observations no longer ride along.
+    const previous = msgs[at - 1];
+    if (t.agent_id === 'main' && previous && localDate(previous.at, timeZone) !== localDate(now, timeZone)) threadSession = null;
+    const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone },
+      threadId);
+    // Recall on the owner's message (D-341): memory the thread has not seen yet (not in its pack, not recalled on an
+    // earlier turn), after the live tail. Code only, before the run's row like the pack.
+    const recall = await turnRecall(sql, { threadId, agentId: t.agent_id, domain: t.domain, messageId, text: msg.text,
+      pack: pack.items, clock: { now, zone: timeZone } });
+    // The conversation so far (D-319): after the last part, whose note stands for the turns before it (D-345).
+    const seed = partsSeed(parts);
+    const history = msgs.slice(0, at).filter((m) => m.seq > seed.uptoSeq).map((m) => ({ author: m.author, text: m.text }));
+    // Stopped before the session started (during the rollover or the pack): nothing ran, the owner is told.
+    if (stopped()) {
+      await plainReply(STOPPED_REPLY);
+      return;
+    }
+    // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
+    // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
+    // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the
+    // thread's own lane kept while it is eligible; with every lane refused by Anthropic the owner is told and nothing runs.
+    let out: z.infer<typeof TurnOutput>;
+    try {
+      out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
+        treeId: messageId, domain: t.domain,
+        originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
+        crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length,
+          pack_hash: pack.hash, pack: pack.items, recalled: recall.ids, parts: parts.length,
+          ...(rolled !== null ? { rollover: rolled } : {}) },
+        pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
+      async (auth) => {
+        const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
+        // The thread's engine session is resumed only on its own lane; on another, a fresh session is seeded with the
+        // conversation so far (harness/session.ts), never a resume across lanes (L9).
+        // A lane switch starts fresh with the same seed as a rollover, and writes no part (D-345).
+        let engineSessionId = resumableOn(t.engine_lane, lane) ? threadSession : null;
+        const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
+          history, parts: seed.notes, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block, freshRecall: recall.freshBlock ?? recall.block,
+          ...(lane ? { lane } : {}) };
+        const touched = new Set<string>();
+        let compactions = 0;
+        // The owner's Stop kills the session (the signal) and fails the turn as `stopped`: runStep records it on the run
+        // (runs.error), so neither this job's retry nor a later attempt runs it again (§9.8, D-434).
+        const ask = async (redo: string | null): Promise<string> => {
+          if (stopped()) throw new TurnStoppedError();
+          let r: Awaited<ReturnType<OwnerTurnPort['turn']>>;
+          try {
+            r = await port.turn({ ...base, redo, engineSessionId, ...(live ? { signal: live.signal, onEvent: live.emit } : {}) });
+          } catch (err) {
+            if (stopped()) throw new TurnStoppedError();
+            throw err;
+          }
+          if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
+          if (r.usage) auth.onUsage?.(r.usage);
+          for (const p of r.touched ?? []) touched.add(p);
+          compactions += r.compactions ?? 0;
+          return r.text;
+        };
+        let text = await ask(null);
+        const problems = validateReply(card, text);
+        if (problems.length > 0) {
+          text = await ask(redoInstruction(card, problems));
+          const still = validateReply(card, text);
+          if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
+        }
+        return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane,
+          ...(touched.size > 0 ? { touched: [...touched] } : {}), ...(compactions > 0 ? { compactions } : {}) };
+      }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
+    } catch (err) {
+      // Stopped by the owner (D-434): the job ends done with this reply, never retried (§9.8).
+      if (err instanceof TurnStoppedError) {
+        deps.log?.info('owner turn stopped by the owner', { thread: threadId });
+        await plainReply(STOPPED_REPLY);
+        return;
+      }
+      if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
+      deps.log?.info('owner turn: no lane has room', { thread: threadId, until: err.until?.toISOString() ?? null });
+      await plainReply(noLaneReply(err.until, deps.gate.timeZone));
+      return;
+    }
+    // The engine compacted the context anyway (D-345): logged, and counted in the run's manifest.
+    if (out.compactions !== undefined) {
+      deps.log?.warn('the engine compacted an owner thread\'s session', { thread: threadId, compactions: out.compactions });
+      await sql`UPDATE runs SET context_manifest = context_manifest || ${sql.json({ compactions: out.compactions })}
+                WHERE agent_id = ${t.agent_id} AND trigger_kind = 'message' AND trigger_ref = ${messageId} AND status = 'ok'`;
+    }
+    // A re-run after a crash here finds the reply and stops above. The thread is pinned to the lane its session lives on.
+    if (out.engine_session_id !== null) {
+      await sql`UPDATE threads SET engine_session_id = ${out.engine_session_id}, engine_lane = ${out.engine_lane ?? null}
+                WHERE id = ${threadId}`;
+    }
+    const text = out.text;
+    // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
+    // Right after the owner's message, before any message queued while the agent answered (D-317). The knowledge files
+    // the turn edited are committed by a job enqueued with the reply (D-342).
+    await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
+      async (tx) => {
+        await enqueueKnowledgeCommit(tx, deps.knowledgeDir, out.touched, `turn:${messageId}`, `thread ${threadId} turn ${msg.seq}`);
+        if (telegram !== null) await enqueueReply(tx, threadId, messageId, telegram);
+      });
+    if (telegram !== null) return; // the telegram.reply job pushes it
+    try {
+      await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null });
+    } catch (err) {
+      deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' });
+    }
+  } finally {
+    live?.end();
   }
 }
 

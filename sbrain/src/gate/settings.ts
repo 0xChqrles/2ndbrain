@@ -18,10 +18,13 @@ import { audit } from './gateway.js';
  * from a part note (default 0.6): a quality trigger, not a budget. Plus `curator_time` (D-346): when the knowledge curator
  * runs each owner-local night, "HH:MM" (default 03:30). Plus `send_mode` (D-353): `"review"` (absent: review) puts every
  * message to a person on a card the owner sends, edits, redoes or drops (gate/review.ts); `"auto"` sends at once.
+ * Plus `autonomy` (D-427): `"pull"` means agents act when the owner asks: no inbound session for an ask, no heartbeat
+ * wake, no Q-read of other people's messages, and background sessions' notes are logged, not delivered (owner
+ * attention, not a limit: an agent the owner starts works as before); absent or `"push"` is the behaviour before it.
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
   'undated_followup', 'quiet_hours', 'brief_time',
-  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio', 'curator_time', 'send_mode'] as const;
+  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio', 'curator_time', 'send_mode', 'autonomy'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 
 /** Inserts the settings that are not set yet; returns the keys it wrote. Unknown keys are refused. */
@@ -85,6 +88,14 @@ export const SEND_MODES: readonly SendMode[] = ['review', 'auto'];
 export async function getSendMode(sql: Db): Promise<SendMode> {
   const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'send_mode'`;
   return r?.value === 'auto' ? 'auto' : 'review';
+}
+
+export type Autonomy = 'pull' | 'push';
+
+/** Who starts the agents (D-427): `pull` only when set exactly so; absent or anything else is `push`. */
+export async function getAutonomy(sql: Db): Promise<Autonomy> {
+  const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'autonomy'`;
+  return r?.value === 'pull' ? 'pull' : 'push';
 }
 
 /** Switches the send mode (`/send`, the web cockpit, `sbrain send-mode`): audited like every owner setting. */

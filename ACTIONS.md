@@ -157,6 +157,17 @@ Every Edit (the Writer's draft and the owner's text), Redo (the feedback) and Dr
 exported and imported, forgotten with its event, thread, person or fragments; the knowledge curator reads the day's
 rows (§8.5).
 
+*Quick answers, the one other writer (D-428, amends D-333).* On `/quick` (INTERFACE §11.1) a warm, tool-less Claude
+session writes what the owner would say, in their voice, from the message, its conversation, the asker's profile and
+the owner's memory files. It reaches a person only through the owner's Send tap on that answer: `gate/quickdraft.ts`
+stores it as a `message_drafts` row (review `waiting`, activation `quick:<run id>`, one draft per answer, the model's
+text and its hash, `seen_at` the thread's newest inbound message then), then the review card's own Send above runs:
+the halt flag, the thread lock, `newer_inbound`, idem `review:<draft id>`, at most once. A changed text is an Edit. No
+draft is stored while halted or when someone wrote in the thread after the answer; a quick draft never gets a Telegram
+card of its own (`unpostedCards` skips the `quick:` activation). Slack replies and Telegram sends only: WhatsApp has no
+executor (D-369), so those answers, and answers to a question asked in person, are copied by hand. Every other
+message to a person still comes from the Gemini Writer.
+
 ### 9.4 The hands: web, credentials, payments — D-244
 
 - **Browsing.** Agents use Claude Code's WebFetch and WebSearch and a Playwright MCP browser on the VPS. Sites that
@@ -296,6 +307,13 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   session's grandchild in a group of its own dying 8–19 ms after the sentinel. A Codex session's `codex app-server`
   child is registered the same way (D-301), and the drill also runs one mid-turn whose tool child is in a session of
   its own (`setsid`): reached through the tree while its parent lives, dead about 60 ms after the sentinel.
+
+- *As built (usable MVP, D-428, D-434):* the quick answers' warm `claude -p` processes lead their own process groups
+  and are registered as trees, so a halt kills them within the second without the DB; the pool reads the sentinel
+  before every spawn, so nothing respawns under a halt. A Knowledge conversation's reading (D-435) runs agy, whose
+  child is registered the same way. The owner's Stop on a running turn is not a halt: it aborts
+  that turn only (its session's tree is killed, its run ends with error `stopped`, the job ends done and is never run
+  again), and everything else keeps running.
 
 With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.
 

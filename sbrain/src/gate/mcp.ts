@@ -6,7 +6,8 @@
 //   GET  /mcp   405 (no server-initiated stream)
 //
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
-// tool; D-256): `memory_search`, `memory_get` and `memory_state` (read-only), `memory_propose` (writes `proposed` /
+// tool; D-256): `memory_search`, `memory_get`, `memory_state` and `message_find` (read-only; message_find reads the
+// messages of a person, a source, a conversation or a period, newest first, D-430), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
@@ -32,16 +33,16 @@ import { ClaimDraft } from '../core/protocol.js';
 import { DRAFT_SEND_TYPES } from './actions.js';
 import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
-import { memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT, sessionScope }
-  from './memory.js';
+import { findMessages, memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT,
+  MESSAGE_FIND_DEFAULT, sessionScope, THREAD_AROUND } from './memory.js';
 import { moment, situationAt } from './state.js';
 
 export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'memory_propose', 'action_submit', 'mission_start',
-  'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'message_find', 'memory_propose', 'action_submit',
+  'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -70,6 +71,8 @@ export interface McpDeps {
   /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
   tools?: AgentTools;
   maxBodyBytes?: number;
+  /** The data dir: message_find and memory_get give an attachment's stored copy, <dataDir>/files/<sha256> (D-128, D-430). */
+  dataDir?: string;
   /**
    * Sees every tool call after it ran, with its arguments and answer (the replay harness's agent recording, D-351).
    * Information only: it cannot change or refuse a call.
@@ -117,6 +120,22 @@ const MemoryStateArgs = z.strictObject({
   sources: z.array(z.string().min(1)).min(1).optional(),
 });
 const MemoryGetArgs = z.strictObject({ id: z.string().min(1) });
+const MessageFindArgs = z.strictObject({
+  from: z.string().min(1).optional()
+    .describe('Who wrote it, as the owner says it: a first name, a nickname, a full name, a handle, an email address, '
+      + 'a Slack user id, a people/ profile path or an entity id.'),
+  source: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional()
+    .describe('Where: "slack", "whatsapp", "telegram", "email", "imessage", "instagram", or a source id; a list for several.'),
+  conversation: z.string().min(1).optional()
+    .describe('Which conversation: part of its title ("general" finds #general), its conversation key, or "dm" for '
+      + 'direct messages.'),
+  query: z.string().min(1).optional().describe('Words that must all appear in the text.'),
+  since: z.string().min(1).optional().describe('From this day (YYYY-MM-DD, the owner\'s time zone) or this ISO time with its offset.'),
+  until: z.string().min(1).optional().describe('Up to the end of this day (YYYY-MM-DD) or this ISO time with its offset.'),
+  direction: z.enum(['in', 'out', 'any']).optional().describe('in: received; out: written by the owner; any (default).'),
+  limit: z.number().int().min(1).optional().describe(`How many messages (default ${MESSAGE_FIND_DEFAULT}; no maximum).`),
+  offset: z.number().int().min(0).optional().describe('Messages to skip: next_offset of the previous call, for the next page.'),
+});
 /** A line for the record: any length; the gate folds newlines to spaces (D-319). */
 const OneLine = z.string().min(1);
 const ActionSubmitArgs = z.strictObject({
@@ -182,8 +201,12 @@ const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'memory_get',
     description: [
-      'Fetch one hit by the id memory_search returned: an event, a conversation message, a claim with its evidence, or a',
-      'knowledge/ file section (<path>#<section>; a bare path returns the whole file as indexed at HEAD). Read-only.',
+      'Fetch one hit by the id memory_search or message_find returned: an event, a conversation message, a claim with its',
+      'evidence, or a knowledge/ file section (<path>#<section>; a bare path returns the whole file as indexed at HEAD). An',
+      'event comes whole with its conversation, its attachments (path: the stored file, readable with your file tools) and',
+      'thread: the other messages of its thread, oldest first. Where the thread is the whole conversation (a DM, a chat',
+      `without threads), thread holds the ${THREAD_AROUND} messages on each side and thread_whole is false; message_find with that`,
+      'conversation and until/since reads further. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemoryGetArgs),
   },
@@ -198,6 +221,23 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'narrows it to some source ids. An original outranks a summary of it. A commitment is a promise read in one message, dated by said: noted means nothing here settled it, so check what happened since. Silence settles nothing. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemoryStateArgs),
+  },
+  {
+    name: 'message_find',
+    description: [
+      'Read the messages people sent, newest first: what someone said, the latest in a conversation, what came in on a',
+      'source or in a period, in one call. Every argument is optional and they combine. Use it, not memory_search, when',
+      'you know who or where: {from: "Alice", source: "slack"} is what Alice said on Slack; {conversation: "general",',
+      'limit: 1} is the last message in #general; {from: "Alice", conversation: "dm"} is her direct messages. from takes',
+      'the name the owner used, even a first name or a nickname: people lists everyone it may mean (name, profile, last',
+      'message, sources), the latest first, and each message gives its author and profile. When people has several,',
+      'tell them apart by the messages or ask the owner; to keep one, call again with from set to their profile path or',
+      'one of their entities. Each message comes whole: id, at (UTC), source, conversation {key, type, title},',
+      'thread_key and thread_size (memory_get <id> returns the thread), author, profile, direction, permalink, text and',
+      'attachments (path: the stored file, readable with your file tools). next_offset pages further; note says why',
+      'nothing matched. Read-only.',
+    ].join(' '),
+    inputSchema: jsonSchema(MessageFindArgs),
   },
   {
     name: 'memory_propose',
@@ -463,6 +503,23 @@ export function createMcpServer(deps: McpDeps): Server {
       outcome(true, `entries=${state.entries.length}`);
       return rpcResult(id, toolText({ ok: true, ...state }));
     }
+    if (tool.name === 'message_find') {
+      const a = MessageFindArgs.safeParse(args);
+      if (!a.success) {
+        outcome(false, 'invalid_arguments');
+        return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
+      }
+      try {
+        const r = await findMessages(deps.sql, sessionScope(session), a.data,
+          { zone: await ownerZone(deps), dataDir: deps.dataDir ?? null });
+        outcome(true, `messages=${r.messages.length} people=${r.people?.length ?? '-'}`);
+        return rpcResult(id, toolText({ ok: true, ...r }));
+      } catch (err) {
+        if (!(err instanceof RangeError)) throw err;
+        outcome(false, 'invalid_arguments');
+        return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments', detail: err.message }, true));
+      }
+    }
     if (tool.name === 'memory_propose') {
       const r = await proposeClaim(deps.sql, deps.gate, { sessionId: session.id, draft: args });
       outcome(r.ok, r.ok ? '' : r.error);
@@ -520,7 +577,7 @@ export function createMcpServer(deps: McpDeps): Server {
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
     const scope = sessionScope(session);
-    const found = await memoryGet(deps.sql, scope, a.data.id).then((x) => x && { event: x })
+    const found = await memoryGet(deps.sql, scope, a.data.id, { dataDir: deps.dataDir ?? null }).then((x) => x && { event: x })
       ?? await memoryGetMessage(deps.sql, scope, a.data.id).then((x) => x && { message: x })
       ?? await memoryGetClaim(deps.sql, scope, a.data.id).then((x) => x && { claim: x })
       ?? await memoryGetFile(deps.sql, scope, a.data.id).then((x) => x && { file: x });

@@ -2,14 +2,18 @@
 // phone over Tailscale (`tailscale serve` in front of SBRAIN_WEB_HOST:PORT, default 127.0.0.1:8792). No framework,
 // no dependency, no client-side rendering:
 //
+//   /quick            Ask (D-428, cockpit/web/quick.ts): a question typed, pasted or dictated, or one tap on a latest
+//                     message, answered at once by the warm session in serve; Copy, Send, a follow-up, Go deeper
 //   /                 Inbox: the review cards (send mode review, D-353: Send, Edit, Redo, Drop on each draft of a
 //                     message to a person), held and waiting notifications with when they arrive, recent actions
 //   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
 //   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card); `/done` or
-//                     `/new` typed as the reply ends it, `/new` then opens the next one with the same agent (D-339)
+//                     `/new` typed as the reply ends it, `/new` then opens the next one with the same agent (D-339).
+//                     Live while a turn runs (D-434, thread.ts): its steps and text over /thread/<id>/live, Stop, and
+//                     the cards of the drafts its turns wrote, inline, with Send, Edit, Redo and Drop
 //   /knowledge/…      the Knowledge section (issue #103; knowledge/index.ts): explore memory and its evidence, history,
-//                     the recall inspector, feedback and corrections
+//                     the recall inspector, feedback and corrections, and the conversation (/knowledge/ask, serve's)
 //   /controls         status, focus, send mode (D-353), halt and resume (D-322), push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
@@ -22,19 +26,23 @@ import type { Logger } from '../../core/log.js';
 import { MODES } from '../../core/modes.js';
 import { isHalted, type GateDeps } from '../../gate/gateway.js';
 import { getSendMode, setOwnerSetting, setSendMode } from '../../gate/settings.js';
-import { openCards, type CardView } from '../../gate/review.js';
+import { openCards, threadCards, type CardView } from '../../gate/review.js';
 import { ownerTap } from '../../orch/review.js';
 import { haltAll, resumeAll } from '../../halt/halt.js';
 import { effectiveMode, loadAttention } from '../../orch/notifier.js';
 import { appThread, endAppThread, openAppThread, postOwnerMessage } from '../../orch/ownerturn.js';
 import { listProjects } from '../../orch/projects.js';
 import { enqueue } from '../../orch/jobs.js';
+import type { TurnLive } from '../../orch/turnlive.js';
 import { parseFocus } from '../commands.js';
 import { APP_CSS, APP_JS, iconPng, ICONS, MANIFEST, SW_JS } from './assets.js';
 import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemPairingCode, sessionCookie, type Device } from './auth.js';
 import { esc, form, links, md, page, plain, when, type ShellStatus } from './html.js';
 import { pushEndpoint } from './push.js';
-import { isKnowledgePath, KNOWLEDGE_NOTICES, knowledgeRoute, splitChrome } from './knowledge/index.js';
+import { isKnowledgePath, KNOWLEDGE_NOTICES, knowledgeRoute, liveChat, splitChrome, type KnowledgeAskPort } from './knowledge/index.js';
+import { answerNow, formAsk, goDeeper, QUICK_MANIFEST, QUICK_NOTICES, quickBody, sendAnswer, streamAsk, type AnswerView,
+  type QuickWeb } from './quick.js';
+import { backTo, liveStream, threadVersion, turnState } from './thread.js';
 
 export interface WebDeps {
   sql: Sql;
@@ -52,6 +60,15 @@ export interface WebDeps {
   /** SBRAIN_COCKPIT_URL, the public origin (`sbrain cockpit expose`, D-413): a POST from a page of it is same-origin
    * whatever Host the proxy forwards, and the cookie it pairs is Secure. */
   publicUrl?: string | null;
+  /** The owner turns' live views and Stop (orch/turnlive.ts, D-434): serve's; absent in `sbrain cockpit web` alone. */
+  turnLive?: TurnLive | null;
+  /** Test hook: how often a thread's live stream reads its version (thread.ts LIVE_POLL_MS). */
+  livePollMs?: number;
+  /** The quick answers (/quick, D-428): serve's warm pool; absent (the standalone cockpit): the page says serve is needed. */
+  quick?: QuickWeb | null;
+  /** The Knowledge conversation's model calls (serve's; knowledge/conversation.ts). Absent: `sbrain cockpit web` alone, and
+   * /knowledge/ask says serve is stopped. */
+  knowledgeAsk?: KnowledgeAskPort | null;
 }
 
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -83,7 +100,7 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   resumed: { text: 'Resumed: sbrain runs again. Cases the halt paused wait for you (restart or close each).', kind: 'ok' },
   resume_failed: { text: 'The resume did not complete: sbrain is still halted. Run sbrain resume --confirm on the server.', kind: 'error' },
   halt_failed: { text: 'THE HALT SENTINEL WAS NOT WRITTEN. Run sbrain halt on the server.', kind: 'error' },
-  sent: { text: 'Sent. The Lead is answering.', kind: 'ok' },
+  sent: { text: 'Sent.', kind: 'ok' },
   ended: { text: 'Conversation ended. The recap card follows.', kind: 'ok' },
   empty: { text: 'Type a message first.', kind: 'error' },
   closed: { text: 'This conversation is closed.', kind: 'error' },
@@ -103,6 +120,9 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   draft_failed: { text: 'Not sent. The card stays.', kind: 'error' },
   send_review: { text: 'Send mode: review. Every message to someone else waits on a card for you.', kind: 'ok' },
   send_auto: { text: 'Send mode: auto. Messages to others go out at once; cards already waiting stay.', kind: 'ok' },
+  stopping: { text: 'Stopping: the agent stops now. What it already did stays done.', kind: 'ok' },
+  not_running: { text: 'Nothing is running in this conversation right now.', kind: 'error' },
+  no_live: { text: 'Stop works from sbrain serve: this cockpit runs alone.', kind: 'error' },
 };
 
 class HttpError extends Error {
@@ -111,6 +131,11 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** An agent as the owner reads it, the Threads button's words: "runtime · project Lead" for pl:runtime, "main agent". */
+export function agentName(id: string): string {
+  return id.startsWith('pl:') ? `${id.slice(3)} · project Lead` : id === 'main' ? 'main agent' : id;
 }
 
 function hostOf(req: IncomingMessage): string {
@@ -201,6 +226,8 @@ export function createWebServer(deps: WebDeps): Server {
     ['/apple-touch-icon.png', iconPng(180)]]);
   const log = deps.log;
   const publicOrigin = publicOriginOf(deps.publicUrl);
+  const ask = deps.knowledgeAsk ? liveChat({ sql: deps.sql, knowledgeDir: deps.knowledgeDir ?? null, port: deps.knowledgeAsk,
+    haltSentinel: deps.haltSentinel, now: deps.now, timeZone: deps.gate.timeZone }) : null;
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://cockpit.invalid');
@@ -213,6 +240,7 @@ export function createWebServer(deps: WebDeps): Server {
       if (path === '/app.js') return send(res, 200, APP_JS, 'text/javascript; charset=utf-8', { 'Cache-Control': 'max-age=3600' });
       if (path === '/sw.js') return send(res, 200, SW_JS, 'text/javascript; charset=utf-8', { 'Service-Worker-Allowed': '/' });
       if (path === '/manifest.webmanifest') return send(res, 200, MANIFEST, 'application/manifest+json');
+      if (path === '/quick.webmanifest') return send(res, 200, QUICK_MANIFEST, 'application/manifest+json');
       const icon = icons.get(path);
       if (icon) return send(res, 200, icon, 'image/png', { 'Cache-Control': 'max-age=86400' });
       const glyph = /^\/i\/([a-z]+)\.svg$/.exec(path)?.[1];
@@ -232,6 +260,9 @@ export function createWebServer(deps: WebDeps): Server {
     }
     if (method === 'POST') {
       if (path.startsWith('/push/')) return pushRoute(req, res, path, device);
+      if (path.startsWith('/quick/') && String(req.headers['content-type'] ?? '').startsWith('application/json')) {
+        return quickJson(req, res, path, device);
+      }
       const body = new URLSearchParams(await readBody(req));
       if (!csrfOk(device, body.get('_csrf'))) throw new HttpError(403, 'bad form token');
       if (isKnowledgePath(path)) return knowledge(res, url, 'POST', body, device);
@@ -239,13 +270,21 @@ export function createWebServer(deps: WebDeps): Server {
     }
     if (method !== 'GET') throw new HttpError(405, 'method not allowed');
     if (isKnowledgePath(path)) return knowledge(res, url, 'GET', null, device);
-    const notice = NOTICES[url.searchParams.get('n') ?? ''] ?? null;
+    const notice = NOTICES[url.searchParams.get('n') ?? ''] ?? QUICK_NOTICES[url.searchParams.get('n') ?? ''] ?? null;
+    if (path === '/quick') return quickPage(res, device, url, notice, null);
     if (path === '/') return html(res, 200, await inboxPage(device, notice));
     let m = /^\/card\/([0-9a-f-]{36})$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) return html(res, 200, await cardPage(device, m[1] ?? '', notice));
     if (path === '/threads') return html(res, 200, await threadsPage(device, notice));
     m = /^\/thread\/([0-9a-f-]{36})$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) return threadPage(res, device, m[1] ?? '', notice);
+    m = /^\/thread\/([0-9a-f-]{36})\/live$/.exec(path);
+    if (m && UUID.test(m[1] ?? '')) {
+      const id = m[1] ?? '';
+      if (!(await appThread(deps.sql, id, deps.now()))) throw new HttpError(404, 'not found');
+      return liveStream({ sql: deps.sql, live: deps.turnLive, headers: SECURITY_HEADERS, ...(deps.livePollMs ? { pollMs: deps.livePollMs } : {}) },
+        req, res, id, url.searchParams.get('v'));
+    }
     if (path === '/controls') return html(res, 200, await controlsPage(device, notice));
     throw new HttpError(404, 'not found');
   }
@@ -258,13 +297,13 @@ export function createWebServer(deps: WebDeps): Server {
     const notice = KNOWLEDGE_NOTICES[code] ?? NOTICES[code] ?? null;
     const f = await frame();
     const r = await knowledgeRoute({ sql: deps.sql, gate: deps.gate, now: deps.now, knowledgeDir: deps.knowledgeDir ?? null,
-      dataDir: deps.dataDir ?? null, ...(log ? { log } : {}) },
+      dataDir: deps.dataDir ?? null, ask, ...(log ? { log } : {}) },
     { method, path: url.pathname, url, body, csrf: device.csrf, deviceId: device.id, timeZone: f.tz, notice });
     if (r.kind === 'redirect') return redirect(res, r.to);
     // The section's own navigation goes into the shell, under its entry; the rest is the page.
     const c = splitChrome(r.body);
     return html(res, r.status ?? 200, page(r.title, c.body, { csrf: device.csrf, nav: 'knowledge', notice, wide: true, status: f.status,
-      subnav: c.nav }));
+      subnav: c.nav, refreshSec: r.refreshSec ?? null }));
   }
 
   // ─────────────────────────────── pairing ───────────────────────────────
@@ -320,9 +359,50 @@ export function createWebServer(deps: WebDeps): Server {
     return send(res, 204, '', 'text/plain');
   }
 
+  // ─────────────────────────────── quick answers (D-428) ───────────────────────────────
+
+  const quickDeps = () => ({ sql: deps.sql, gate: deps.gate, now: deps.now, quick: deps.quick ?? null, ...(log ? { log } : {}) });
+
+  /** The script's JSON posts (X-CSRF, like push): the streamed ask and Send. */
+  async function quickJson(req: IncomingMessage, res: ServerResponse, path: string, device: Device): Promise<void> {
+    const header = req.headers['x-csrf'];
+    if (!csrfOk(device, typeof header === 'string' ? header : null)) throw new HttpError(403, 'bad form token');
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(req));
+    } catch {
+      throw new HttpError(400, 'bad json');
+    }
+    if (path === '/quick/ask') return streamAsk(quickDeps(), res, SECURITY_HEADERS, body);
+    if (path === '/quick/send') {
+      const id = (body as { answer_id?: unknown } | null)?.answer_id;
+      const r = await sendAnswer(quickDeps(), typeof id === 'string' ? id : '');
+      return send(res, 200, JSON.stringify({ ok: r.ok, text: r.text }), 'application/json; charset=utf-8');
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  async function quickPage(res: ServerResponse, device: Device, url: URL | null, notice: Notice, answer: AnswerView | null)
+    : Promise<void> {
+    const f = await frame();
+    const q = url?.searchParams;
+    const body = await quickBody(quickDeps(), { csrf: device.csrf, tz: f.tz, halted: f.status.halted, q: q?.get('q') ?? '',
+      project: q?.get('p') ?? null, go: q?.get('go') === '1', offset: Number(q?.get('offset') ?? 0) || 0, answer });
+    return html(res, 200, page('Ask', body, { csrf: device.csrf, nav: 'quick', notice, status: f.status,
+      manifest: { href: '/quick.webmanifest', title: 'Ask' } }));
+  }
+
   // ─────────────────────────────── actions ───────────────────────────────
 
   async function post(res: ServerResponse, path: string, body: URLSearchParams, device: Device): Promise<void> {
+    // /quick without a script: the whole answer on the page; Send and Go deeper as plain forms.
+    if (path === '/quick') return quickPage(res, device, null, null, await answerNow(quickDeps(), formAsk(body)));
+    if (path === '/quick/send') return redirect(res, withNotice('/quick', (await sendAnswer(quickDeps(), body.get('answer_id') ?? '')).code));
+    if (path === '/quick/deeper') {
+      const r = await goDeeper(quickDeps(), body);
+      // halted, no_project, no_repo, no_lead, no_agent: the cockpit's own notices; anything else, the page's.
+      return redirect(res, r.ok ? `/thread/${r.threadId}` : withNotice('/quick', NOTICES[r.reason] ? r.reason : 'quick_deeper_failed'));
+    }
     let m: RegExpExecArray | null;
     m = /^\/draft\/([0-9a-f-]{36})\/(send|edit|redo|drop)$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) {
@@ -333,7 +413,8 @@ export function createWebServer(deps: WebDeps): Server {
       log?.info('review tap from the web cockpit', { device: device.id, action, ok: r.ok, reason: r.ok ? null : r.reason });
       const code = r.ok ? `draft_${r.outcome}` : r.reason === 'halted' ? 'draft_halted' : r.reason === 'newer_inbound' ? 'draft_newer'
         : r.reason === 'empty' ? 'draft_empty' : r.reason.startsWith('state:') || r.reason === 'unknown' ? 'draft_done' : 'draft_failed';
-      return redirect(res, withNotice('/', code));
+      // A card shown on its thread's page brings the owner back there (`back`: only a thread path, else the inbox).
+      return redirect(res, withNotice(backTo(body.get('back')), code));
     }
     if (path === '/controls/send') {
       const mode = body.get('mode');
@@ -348,7 +429,7 @@ export function createWebServer(deps: WebDeps): Server {
         mode: body.get('mode') ?? '' });
       return r.ok ? redirect(res, `/thread/${r.threadId}`) : redirect(res, withNotice('/threads', r.reason === 'halted' ? 'halted' : r.reason));
     }
-    m = /^\/thread\/([0-9a-f-]{36})\/(reply|end|retry)$/.exec(path);
+    m = /^\/thread\/([0-9a-f-]{36})\/(reply|end|retry|stop)$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) {
       const id = m[1] ?? '';
       if (m[2] === 'reply') {
@@ -373,6 +454,14 @@ export function createWebServer(deps: WebDeps): Server {
         return redirect(res, withNotice(`/thread/${id}`, r.ok ? 'sent' : r.reason));
       }
       if (m[2] === 'retry') return redirect(res, withNotice(`/thread/${id}`, await retryTurn(id)));
+      if (m[2] === 'stop') {
+        // The owner's Stop (D-434): aborts the running turn's session; leadTurnStage stores the Stopped reply, and the
+        // job ends done, never retried.
+        if (!deps.turnLive) return redirect(res, withNotice(`/thread/${id}`, 'no_live'));
+        const stopped = deps.turnLive.stop(id);
+        log?.info('owner turn stop from the web cockpit', { device: device.id, thread: id, running: stopped });
+        return redirect(res, withNotice(`/thread/${id}`, stopped ? 'stopping' : 'not_running'));
+      }
       const t = await appThread(deps.sql, id, deps.now());
       if (t?.surface === 'app' && t.closed_at === null) await endAppThread(deps.sql, id);
       return redirect(res, withNotice(`/thread/${id}`, 'ended'));
@@ -462,26 +551,37 @@ ${recent.length > 0 ? `<h2>Recent actions <span class="meta">${recent.length}</s
     { csrf: device.csrf, nav: 'inbox', notice, status: f.status });
   }
 
-  /** A review card (D-353): who it is for, what it answers, the Writer's text, and Send, Edit, Redo, Drop. */
-  function reviewCard(c: CardView, csrf: string): string {
-    const where = c.conversation_title ? `${c.conversation_title} (${c.conversation})` : c.conversation;
+  /**
+   * A review card (D-353): who it is for, what it answers, the Writer's text, and Send, Edit, Redo, Drop. `back`: the
+   * thread page it is shown on (D-434), where each action returns; a decided card there is one quiet line of what went.
+   */
+  function reviewCard(c: CardView, csrf: string, back: string | null = null): string {
+    const where = c.conversation_title ?? c.conversation; // the raw key only when the conversation has no name
     const head = `<div class="draft-head"><div class="draft-to"><span class="label">Draft for</span>${esc(c.recipient ?? 'someone')}</div>
-<div class="meta">${c.answering === null ? 'a new message' : 'a reply'} in ${esc(where)}${c.version > 1 ? ` · v${c.version}` : ''} · by ${esc(c.agent_id)}${
+<div class="meta">${c.answering === null ? 'a new message' : 'a reply'} in ${esc(where)}${c.version > 1 ? ` · v${c.version}` : ''} · by ${esc(agentName(c.agent_id))}${
   c.domain === 'synthetic' ? ' · synthetic world' : ''}</div></div>`;
     const why = c.reason === 'redo' ? '<p class="draft-why"><span class="chip hot">Rewritten with your feedback</span></p>'
       : c.reason === 'newer_inbound' ? '<p class="draft-why"><span class="chip warn">A newer message arrived: rewritten against it</span></p>' : '';
     const answering = c.answering === null ? '' : `<blockquote class="quoted"><span class="label">Answering ${esc(c.answering.author ?? 'them')}</span>${
       plain(c.answering.text ?? '')}</blockquote>`;
+    const id = `card-${c.draft_id}`;
+    if (c.review === 'sent' || c.review === 'edited' || c.review === 'dropped') {
+      const what = c.review === 'dropped' ? 'Dropped, for' : c.review === 'edited' ? 'Sent in your words to' : 'Sent to';
+      return `<article class="item draft done" id="${id}"><div class="draft-head"><div class="draft-to"><span class="label">${what}</span>${
+        esc(c.recipient ?? 'someone')}</div><div class="meta">${esc(where)}</div></div><div class="draft-body"><pre class="card">${
+        esc(c.review === 'edited' ? c.final_text ?? c.text : c.text)}</pre></div></article>`;
+    }
     if (c.review !== 'waiting') {
-      return `<article class="item draft">${head}<div class="draft-body">${answering}<p class="writing"><i class="orb"></i>The Writer is rewriting this draft…</p></div></article>`;
+      return `<article class="item draft" id="${id}">${head}<div class="draft-body">${answering}<p class="writing"><i class="orb"></i>The Writer is rewriting this draft…</p></div></article>`;
     }
     const base = `/draft/${c.draft_id}`;
-    return `<article class="item draft">${head}<div class="draft-body">${why}${answering}<pre class="card">${esc(c.text)}</pre></div>
-<div class="draft-actions">${form(`${base}/send`, csrf, '<button class="primary" type="submit">Send</button>')}${
-  form(`${base}/drop`, csrf, '<button class="danger" type="submit">Drop</button>')}
-<details class="more" name="d-${c.draft_id}"><summary>Edit the text</summary>${form(`${base}/edit`, csrf, `<textarea name="text" required data-grow aria-label="Your text">${esc(c.text)}</textarea>
+    const ret = back === null ? '' : `<input type="hidden" name="back" value="${esc(back)}">`;
+    return `<article class="item draft" id="${id}">${head}<div class="draft-body">${why}${answering}<pre class="card">${esc(c.text)}</pre></div>
+<div class="draft-actions">${form(`${base}/send`, csrf, `${ret}<button class="primary" type="submit">Send</button>`)}${
+  form(`${base}/drop`, csrf, `${ret}<button class="danger" type="submit">Drop</button>`)}
+<details class="more" name="d-${c.draft_id}"><summary>Edit the text</summary>${form(`${base}/edit`, csrf, `${ret}<textarea name="text" required data-grow data-keep="edit:${c.draft_id}" aria-label="Your text">${esc(c.text)}</textarea>
 <div class="buttons"><button type="submit">Send my text</button></div>`)}</details>
-<details class="more" name="d-${c.draft_id}"><summary>Ask for a rewrite</summary>${form(`${base}/redo`, csrf, `<textarea name="text" required data-grow placeholder="What to change" aria-label="What to change"></textarea>
+<details class="more" name="d-${c.draft_id}"><summary>Ask for a rewrite</summary>${form(`${base}/redo`, csrf, `${ret}<textarea name="text" required data-grow data-keep="redo:${c.draft_id}" placeholder="What to change" aria-label="What to change"></textarea>
 <div class="buttons"><button type="submit">Redo</button></div>`)}</details></div></article>`;
   }
 
@@ -510,58 +610,87 @@ ${recent.length > 0 ? `<h2>Recent actions <span class="meta">${recent.length}</s
              (SELECT left(m.text, 160) FROM messages m WHERE m.thread_id = t.id ORDER BY m.seq DESC LIMIT 1) AS last
       FROM threads t ORDER BY (t.closed_at IS NULL) DESC, t.opened_at DESC LIMIT 50`;
     const projects = (await listProjects(deps.sql)).filter((p) => p.repo !== null);
-    // The main agent (and any other agent without a repository) first, then each project's Lead (D-277).
-    const agents = await deps.sql<{ id: string }[]>`
-      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'main', id`;
-    const choices = [...agents.map((a) => a.id), ...projects.map((p) => `pl:${p.name}`)];
+    // Who the owner talks to: the main agent, then the projects' Leads. The curator, missions and the reviewer run on
+    // their own and are never a conversation.
+    const agents = await deps.sql<{ id: string }[]>`SELECT id FROM agents WHERE status = 'active' AND id = 'main'`;
+    const choices = [...agents.map((x) => x.id), ...projects.map((x) => `pl:${x.name}`)];
+    // One tap per agent opens its conversation (D-434: two taps from any page, Threads then the project); the mode can be
+    // changed here first, or in the conversation.
     const start = choices.length === 0 ? '<p class="meta">No agent to talk to yet (sbrain project add).</p>'
-      : form('/threads', device.csrf, `<span class="label">New conversation</span><select name="agent" aria-label="Agent">${choices.map((id) =>
-        `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</select>
-<select name="mode" aria-label="Mode">${MODES.map((m) => `<option${m === 'discuss' ? ' selected' : ''}>${m}</option>`).join('')}</select>
-<button class="primary" type="submit">Talk</button>`, 'composer');
+      : form('/threads', device.csrf, `<span class="label">New conversation</span><div class="starts">${choices.map((id) =>
+        `<button type="submit" name="agent" value="${esc(id)}">${id.startsWith('pl:') ? `${esc(id.slice(3))}<small>project Lead</small>`
+          : `${esc(id)}<small>main agent</small>`}</button>`).join('')}</div>
+<div class="start-mode"><span class="label">Mode</span><select name="mode" aria-label="Mode">${MODES.map((m) =>
+  `<option${m === 'discuss' ? ' selected' : ''}>${m}</option>`).join('')}</select></div>`);
     const open = threads.filter((t) => t.closed_at === null).length;
     return page('Threads', `<div class="ph"><p class="eyebrow">Threads</p><h1>Conversations <span>${open} open</span></h1></div>
 <div class="item">${start}</div>
 ${threads.length === 0 ? '<div class="item empty"><strong>No conversation yet.</strong>Pick an agent above and say what you need.</div>'
-    : `<ul class="threads">${threads.map((t) => `<li${t.closed_at ? '' : ' class="open"'}><i class="dot"></i><a href="/thread/${t.id}">${esc(t.agent_id)}</a>
+    : `<ul class="threads">${threads.map((t) => `<li${t.closed_at ? '' : ' class="open"'}><i class="dot"></i><a href="/thread/${t.id}">${esc(agentName(t.agent_id))}</a>
 <span class="row-m">${t.closed_at ? `ended ${esc(when(t.closed_at, tz))}` : `open since ${esc(when(t.opened_at, tz))}`}</span>
-<span class="t-meta">${esc(t.surface)} · ${esc(t.mode)} · ${plural(t.n, 'turn')}</span>${t.last ? `<span class="t-last">${esc(t.last)}</span>` : ''}</li>`).join('\n')}</ul>`}`,
+<span class="t-meta">${t.surface === 'app' ? '' : `${esc(t.surface)} · `}${esc(t.mode)} · ${plural(t.n, 'turn')}</span>${t.last ? `<span class="t-last">${esc(t.last)}</span>` : ''}</li>`).join('\n')}</ul>`}`,
     { csrf: device.csrf, nav: 'threads', notice, status: f.status });
   }
 
   async function threadPage(res: ServerResponse, device: Device, id: string, notice: Notice): Promise<void> {
     const t = await appThread(deps.sql, id, deps.now());
     if (!t) throw new HttpError(404, 'not found');
+    const who = agentName(t.agent_id);
+    // Read before the content: a change while the page is built makes the live stream see a newer version (thread.ts).
+    const version = await threadVersion(deps.sql, id);
     const f = await frame();
     const tz = f.tz;
     const msgs = await deps.sql<{ id: string; seq: number; author: 'owner' | 'agent'; text: string; mode: string | null; at: Date }[]>`
       SELECT id, seq, author, text, mode, at FROM messages WHERE thread_id = ${id} ORDER BY seq`;
+    const cards = await threadCards(deps.sql, id);
     const last = msgs.at(-1);
-    let state = '';
-    let waiting = false;
-    if (t.surface === 'app' && t.closed_at === null && last?.author === 'owner') {
+    const live = turnState(deps.turnLive, id);
+    let failed = '';
+    let pending = live.running;
+    if (!live.running && t.surface === 'app' && t.closed_at === null && last?.author === 'owner') {
       const [job] = await deps.sql<{ status: string; last_error: string | null }[]>`
         SELECT status, last_error FROM jobs WHERE job_key = ${`thread:${id}:turn:${last.id}`} ORDER BY id DESC LIMIT 1`;
       if (job?.status === 'failed') {
-        state = `<p class="notice error">${esc(t.agent_id)} did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
+        failed = `<p class="notice error">${esc(who)} did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
 ${form(`/thread/${id}/retry`, device.csrf, '<button type="submit">Ask again</button>')}`;
-      } else {
-        waiting = true;
-        state = `<p class="writing" role="status"><i class="orb"></i>${esc(t.agent_id)} is answering… <span class="meta">(this page reloads)</span></p>`;
-      }
+      } else pending = true;
     }
     const open = t.surface === 'app' && t.closed_at === null;
-    const reply = open ? form(`/thread/${id}/reply`, device.csrf, `<textarea name="text" required data-grow placeholder="Message ${esc(t.agent_id)}…" aria-label="Your message"></textarea>
+    const keep = `thread:${id}`;
+    const reply = open ? form(`/thread/${id}/reply`, device.csrf, `<textarea name="text" required data-grow data-keep="${keep}" placeholder="Message ${esc(who)}…" aria-label="Your message"></textarea>
 <div class="buttons"><select name="mode" aria-label="Mode">${MODES.map((m) => `<option${m === t.mode ? ' selected' : ''}>${m}</option>`).join('')}</select>
-<span class="hint">⌘ Enter to send</span><button class="primary" type="submit">Send</button></div>`, 'reply') : '';
+<span class="hint">⌘ Enter to send</span><button class="primary" type="submit">Send</button></div><p class="net" data-net role="status"></p>`, 'reply') : '';
     const end = open ? form(`/thread/${id}/end`, device.csrf, '<button class="quiet" type="submit">End the conversation</button>') : '';
-    const body = `<div class="talk"><div class="talk-head"><div><p class="eyebrow"><a href="/threads">Threads</a> / ${esc(t.surface)} · ${esc(t.mode)}${
-      t.closed_at ? ` · ended ${esc(when(t.closed_at, tz))}` : ' · <b>open</b>'}</p><h1>${esc(t.agent_id)}</h1></div>${end}</div>
-${msgs.map((m) => `<div class="msg ${m.author}"><div class="who"><b>${m.author === 'owner' ? 'You' : esc(t.agent_id)}</b> · ${esc(when(m.at, tz))}${
-    m.mode ? ` · ${esc(m.mode)}` : ''}</div><div class="body">${m.author === 'agent' ? md(m.text) : `<p>${plain(m.text)}</p>`}</div></div>`).join('\n')}
-${msgs.length === 0 && open ? `<div class="item empty"><strong>Say what you need.</strong>${esc(t.agent_id)} answers here; end the conversation to get its recap.</div>` : ''}
-${state}${reply}<div data-end></div></div>`;
-    html(res, 200, page(t.agent_id, body, { csrf: device.csrf, nav: 'threads', notice, refreshSec: waiting ? 4 : null, status: f.status }));
+    // The turn's live view (D-434, thread.ts): hidden until a turn is queued or runs; the script fills in its steps and
+    // text, and a Reload link stands in for it without JS. Stop only where serve runs the turns.
+    const state = live.running ? (live.stopping ? 'Stopping…' : `${who} is working`) : `Sent. ${who} starts in a moment.`;
+    const stop = deps.turnLive ? `<form method="post" action="/thread/${id}/stop" class="stop" data-stop${live.running && !live.stopping ? '' : ' hidden'}>
+<input type="hidden" name="_csrf" value="${esc(device.csrf)}"><button class="danger" type="submit">Stop</button></form>` : '';
+    const turn = `<section class="turn" id="turn" data-agent="${esc(who)}"${pending ? '' : ' hidden'}>
+<p class="writing" role="status"><i class="orb"></i><span data-turn-state>${esc(state)}</span><span class="meta" data-count></span><a class="reload" href="/thread/${id}">Reload</a></p>
+<ol class="steps" data-steps aria-label="Steps"></ol><div class="turn-text" data-text></div>${stop}</section>`;
+    // Each draft card after the reply of the turn that wrote it; those of a turn still running after the last message.
+    const back = `/thread/${id}`;
+    const seqOf = new Map(msgs.map((m) => [m.id, m.seq]));
+    let rest = cards;
+    const shown: string[] = [];
+    for (const m of msgs) {
+      shown.push(`<div class="msg ${m.author}"><div class="who"><b>${m.author === 'owner' ? 'You' : esc(who)}</b> · ${esc(when(m.at, tz))}${
+        m.mode ? ` · ${esc(m.mode)}` : ''}</div><div class="body">${m.author === 'agent' ? md(m.text) : `<p>${plain(m.text)}</p>`}</div></div>`);
+      if (m.author !== 'agent') continue;
+      const due = rest.filter((c) => (seqOf.get(c.message_id) ?? Infinity) < m.seq);
+      rest = rest.filter((c) => !due.includes(c));
+      for (const c of due) shown.push(reviewCard(c, device.csrf, back));
+    }
+    for (const c of rest) shown.push(reviewCard(c, device.csrf, back));
+    const body = `<div class="talk"><div id="thread-view" data-v="${esc(version)}"><div class="talk-head"><div><p class="eyebrow"><a href="/threads">Threads</a> / ${t.surface === 'app' ? '' : `${esc(t.surface)} · `}${esc(t.mode)}${
+      t.closed_at ? ` · ended ${esc(when(t.closed_at, tz))}` : ' · <b>open</b>'}</p><h1>${esc(who)}</h1></div>${end}</div>
+${shown.join('\n')}
+${msgs.length === 0 && open ? `<div class="item empty"><strong>Say what you need.</strong>${esc(who)} answers here; end the conversation to get its recap.</div>` : ''}
+${failed}${turn}</div>${reply}<div data-end></div></div>`;
+    // The turn's own line says "Sent. … starts in a moment.": the redirect's "Sent" notice would say it twice.
+    const shownNotice = notice === NOTICES['sent'] && pending ? null : notice;
+    html(res, 200, page(who, body, { csrf: device.csrf, nav: 'threads', notice: shownNotice, status: f.status }));
   }
 
   async function controlsPage(device: Device, notice: Notice): Promise<string> {

@@ -56,6 +56,7 @@ function dirLines(workdir: string): string[] {
 /** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
 const TOOL_LINES = [
   "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get, memory_state and memory_propose;",
+  'message_find (the messages of a person, a source, a conversation or a period, newest first: "what Alice said on Slack");',
   'mission_start; notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
   'it and send it, never editing it); action_submit (any other act in the world, at most once); handoff (a piece of work',
   "to a Project Lead with a note: its next conversation starts with it). A tool that changes something (action_submit,",
@@ -69,7 +70,8 @@ const TOOL_LINES = [
  */
 const MEMORY_TOOL_LINES = [
   "sbrain's memory tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_state, to read",
-  'what sbrain already knows. Follow the current run’s output instructions. Nobody reads this conversation and nothing in it is sent.',
+  'what sbrain already knows, and message_find, the messages of a person or a conversation, newest first.',
+  'Follow the current run’s output instructions. Nobody reads this conversation and nothing in it is sent.',
 ];
 
 /**

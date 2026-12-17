@@ -6,17 +6,21 @@
 // note, when a tool is missing; CI installs both.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import type { Logger } from '../src/core/log.js';
+import { audit } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
+import { setOwnerSetting } from '../src/gate/settings.js';
 import type { NotifierDeps } from '../src/orch/notifier.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { applyAlerts, evaluateAlerts, monitorTick } from '../src/ops/alerts.js';
-import { backup, restoreTest, type BackupConfig } from '../src/ops/backup.js';
+import { backup, restoreTest, runTool, type BackupConfig } from '../src/ops/backup.js';
 import { armExpectations, recordCheck } from '../src/ops/checks.js';
 import { selftest } from '../src/ops/selftest.js';
 import { heartbeat, serveRunning, statusLines } from '../src/ops/status.js';
@@ -74,6 +78,28 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     expect(await armExpectations(db.sql, ['backup', 'restore_test'], t0)).toEqual(['restore_test']);
     const week = await evaluateAlerts(db.sql, new Date(t0.getTime() + 9 * 24 * H));
     expect(week.map((c) => c.key)).toEqual(['cron:backup', 'cron:restore_test']);
+  });
+
+  it('with the daily brief off, alerts 1 and 2 are a decision, not a brief item that would never be told (D-432)', async () => {
+    const now = new Date();
+    const sent: string[] = [];
+    const tiers = async (): Promise<{ what: string; tier: string; brief: boolean }[]> => db.sql<{ what: string; tier: string; brief: boolean }[]>`
+      SELECT body->>'what' AS what, tier, delivery = 'brief' AS brief FROM notifications WHERE kind = 'system' ORDER BY created_at, id`;
+    const set = (value: string) => setOwnerSetting(db.sql, { key: 'brief_time', value, actor: 'owner:test', channel: 'cli' });
+    await set('off');
+    await applyAlerts(db.sql, deps(db, now, sent), [{ alert: 1, key: 'cron:backup', what: 'No successful backup for 27 h' },
+      { alert: 2, key: 'source:slack-x', what: 'Slack has not been heard from for 5 min' }], now);
+    // A decision goes now or at the next decision window, never to a brief that is not built.
+    expect(await tiers()).toEqual([{ what: 'Alert 1: No successful backup for 27 h', tier: 'decide', brief: false },
+      { what: 'Alert 2: Slack has not been heard from for 5 min', tier: 'decide', brief: false }]);
+    // A brief at a time of day: unchanged, to the brief. Alerts 3 and 4 stay interrupts either way.
+    await set('08:30');
+    await db.sql`DELETE FROM alerts`;
+    await db.sql`DELETE FROM notifications`;
+    await applyAlerts(db.sql, deps(db, now, sent), [{ alert: 1, key: 'cron:backup', what: 'No successful backup for 27 h' },
+      { alert: 4, key: 'check:backup', what: 'Backup failed: restic backup exit 1' }], now);
+    expect(await tiers()).toEqual([{ what: 'Alert 1: No successful backup for 27 h', tier: 'brief', brief: true },
+      { what: 'Alert 4: Backup failed: restic backup exit 1', tier: 'interrupt', brief: false }]);
   });
 
   it('a dead-lettered job is told once, grouped by task', async () => {
@@ -164,6 +190,51 @@ describe.skipIf(!TEST_DB_URL)('heartbeat and status', () => {
 
 // ─────────────────────────────── backup → restore test ───────────────────────────────
 
+describe('runTool', () => {
+  it('a tool that exits without reading its stdin settles: no EPIPE crash (the 1 GB dump on pg_restore --list)', async () => {
+    const big = join(tmp, 'stdin-2mib');
+    writeFileSync(big, randomBytes(2 * 1024 * 1024));
+    await expect(runTool('true', [], { stdinFile: big, label: 'true' })).resolves.toBe('');
+    await expect(runTool('false', [], { stdinFile: big, label: 'false' })).rejects.toThrow('false exit 1');
+    // A stdin file that can't be read is the tool's failure, whatever it exits with.
+    await expect(runTool('true', [], { stdinFile: join(tmp, 'no-such-file'), label: 'true' })).rejects.toThrow('true stdin unreadable');
+    // The whole file still reaches a tool that reads it.
+    await expect(runTool('wc', ['-c'], { stdinFile: big, label: 'wc' })).resolves.toMatch(/^\s*2097152\s*$/);
+  });
+});
+
+describe('deploy.sh', () => {
+  const root = fileURLToPath(new URL('../../deploy/', import.meta.url));
+  const script = readFileSync(join(root, 'deploy.sh'), 'utf8');
+  const at = (s: string): number => {
+    const i = script.indexOf(s);
+    expect(i, s).toBeGreaterThan(-1);
+    return i;
+  };
+
+  it('parses; stops the standalone cockpit before the build; installs units, tmpfiles and the wrapper before the restart; enables serve once up', () => {
+    execFileSync('sh', ['-n', join(root, 'deploy.sh')]);
+    expect(at('systemctl stop sbrain-cockpit-web')).toBeLessThan(at('corepack pnpm -r run build'));
+    const units = at('install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/');
+    expect(units).toBeLessThan(at('systemctl daemon-reload'));
+    expect(at('install -m 0644 deploy/tmpfiles.d/sbrain.conf /etc/tmpfiles.d/sbrain.conf')).toBeLessThan(at('systemctl daemon-reload'));
+    expect(at('install -m 0755 deploy/bin/sbrain /usr/local/bin/sbrain')).toBeLessThan(at('/usr/local/bin/sbrain migrate'));
+    expect(at('systemctl daemon-reload')).toBeLessThan(at('systemctl stop sbrain\n'));
+    expect(at('systemctl start sbrain')).toBeLessThan(at('systemctl enable -q sbrain'));
+  });
+
+  it('the units it installs carry no sandboxing, memory cap or umask; serve and the nightly run (agents) no start timeout (D-323)', () => {
+    const files = readdirSync(join(root, 'systemd')).filter((f) => f.endsWith('.service'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const directives = readFileSync(join(root, 'systemd', f), 'utf8').split('\n').filter((l) => !l.startsWith('#'));
+      const banned = directives.filter((l) => /^(Protect\w+|Private\w+|SystemCallFilter|NoNewPrivileges|MemoryMax|MemoryHigh|UMask|CPUQuota|TasksMax|RestrictAddressFamilies|ReadOnlyPaths|CapabilityBoundingSet)=/.test(l)
+        || ((f === 'sbrain.service' || f === 'sbrain-nightly.service') && /^TimeoutStartSec=(?!infinity)/.test(l)));
+      expect(banned, f).toEqual([]);
+    }
+  });
+});
+
 function toolMajor(cmd: string, args: readonly string[] = ['--version']): number | null {
   try {
     const v = execFileSync(cmd, [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -226,6 +297,28 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(ls).toContain('notes.md');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
   }, 120_000);
+
+  it('a dump over 1 MiB round trips: pg_dump writes a file, pg_restore reads it as an argument; a leftover scratch database is dropped', async () => {
+    const c = config();
+    // 2 MiB of random bytes as hex in a counted table: hex of random bytes compresses to about half, so the dump is
+    // well past a pipe's buffer.
+    await audit(db.sql, { actor: 'test', event: 'test.bulk', payload: { blob: randomBytes(2 * 1024 * 1024).toString('hex') } });
+    // A crashed earlier run's scratch database.
+    const leftover = `sbrain_restore_${randomBytes(6).toString('hex')}`;
+    await db.sql.unsafe(`CREATE DATABASE ${leftover}`);
+    try {
+      const b = await backup(c, db.sql);
+      expect(b.error).toBeNull();
+      expect(b.manifest?.dump_bytes).toBeGreaterThan(1024 * 1024);
+      const r = await restoreTest(c, db.sql);
+      expect(r.error).toBeNull();
+      expect(r.checks.filter((x) => !x.ok)).toEqual([]);
+      const left = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_database WHERE datname = ${leftover}`;
+      expect(left[0]?.n).toBe(0);
+    } finally {
+      await db.sql.unsafe(`DROP DATABASE IF EXISTS ${leftover} WITH (FORCE)`);
+    }
+  }, 180_000);
 
   it('a backup to an unreachable repository fails and records an error name, not the tool output', async () => {
     const c = { ...config(), password: '' };

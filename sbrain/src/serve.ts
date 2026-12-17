@@ -10,6 +10,10 @@
 //                   D-281); the missions' own worker; the heartbeat timer when the entrypoint turns it on
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
 //                   a forum, one topic per agent: the owner's message in a topic is a turn of that agent (D-279)
+//   quick answers   with the web cockpit: the warm tool-less Claude processes behind /quick (orch/quick.ts, D-428), one
+//                   spare started at boot unless halted; a halt kills them with every other child, stop closes them.
+//                   The Knowledge conversation's readings (/knowledge/ask) run on the agy step engine: a halt kills
+//                   their child like any other, and stop kills a reading still running once the cockpit is closed
 //   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
@@ -41,10 +45,11 @@
 // in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
 // SBRAIN_KNOWLEDGE_REMOTE (the owner's private remote of knowledge/, synced both ways, D-357);
-// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_CODEX_BIN (default `codex`,
+// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's, the agent sessions' and the quick answers'); SBRAIN_CODEX_BIN (default `codex`,
 // core/lanes.ts codexRuntime); SBRAIN_AGY_BIN, SBRAIN_AGY_HOME (core/lanes.ts agyRuntime); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
+import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -69,7 +74,8 @@ import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
 import { startAgyPoller, type AgyPoller } from './llmproxy/agy-poller.js';
 import { createAgyStepEngine } from './runner/agy.js';
-import { stepRoutes } from './runner/routes.js';
+import { defaultRoutes, stepRoutes } from './runner/routes.js';
+import { verifiedCall, type ArchiveCall } from './orch/archive-input.js';
 import { CODEX_MODELS } from './harness/codex/driver.js';
 import { createCodexStepEngine } from './runner/codex.js';
 import type { AgyLaneConfig, CodexLaneConfig } from './core/lanes.js';
@@ -90,8 +96,12 @@ import { loadAgents } from './orch/agents.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
+import { createTurnLive } from './orch/turnlive.js';
 import { createAgentRunPort } from './serve/agentrun.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
+import { quickLaneState } from './cockpit/web/quick.js';
+import { createQuickPool, type QuickPool } from './orch/quick.js';
+import type { WarmSpawn } from './harness/warm.js';
 import { startOwnTracks, type OwnTracksListener } from './conn/owntracks/server.js';
 import { startMonitor } from './ops/alerts.js';
 import { defaultKnowledgeDir, loadInstanceConfig, systemDirPath } from './core/config.js';
@@ -178,6 +188,11 @@ export interface ServeOptions {
   lockWaitMs?: number;
   /** The web cockpit (M3 #44, D-200): off when absent (tests); `sbrain serve` turns it on at 127.0.0.1:8792. */
   web?: WebOptions | null;
+  /**
+   * The quick answers' warm Claude processes (D-428, harness/warm.ts), served at the web cockpit's /quick. Absent (tests,
+   * the replay and crash harnesses) or without the web cockpit: no pool, no process; the page says nothing can answer.
+   */
+  quick?: { spawn: WarmSpawn; warmUp?: boolean } | null;
   /** Agent definitions (loaded at boot), charters and mode cards (`system/` in the repo by default). */
   systemDir?: string;
   /** The ops monitor's period (alerts, daily audit verification). Off when absent (tests, replay); `sbrain serve`: 60 s. */
@@ -290,6 +305,20 @@ const close = (server: Server): Promise<void> => new Promise((resolve) => {
   server.closeAllConnections();
 });
 
+/**
+ * The cockpit's own Telegram conversations as the owner's account sees them: the chat with the bot, the cockpit chat
+ * when it is a group, the forum (D-262, D-279). Triage mutes them and /quick never lists them.
+ */
+export function cockpitConversations(t: ServeOptions['telegram']): string[] {
+  if (!t) return [];
+  const forum = t.forumChatId ?? null;
+  return [
+    ...(t.botId === undefined ? [] : [`telegram:${t.botId}`]),
+    ...(t.ownerChatId !== t.ownerId ? [`telegram:${t.ownerChatId}`] : []),
+    ...(forum === null ? [] : [`telegram:${forum}`]),
+  ];
+}
+
 /** Starts every module; rejects (having stopped what started) if the proxy, the MCP endpoint or the cockpit can't. */
 export async function startServe(o: ServeOptions): Promise<Served> {
   const { sql, log } = o;
@@ -310,7 +339,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // The agent definitions (system/agents/*.md) become their rows, so an edit applies after a restart (plan A5).
     const agents = await loadAgents(sql, systemDir);
     for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });
-    log.info('agents loaded', { agents: agents.loaded.join(',') });
+    log.info('agents loaded', { agents: agents.loaded.join(','), ...(agents.leads.length > 0 ? { leads_on_new_template: agents.leads.join(',') } : {}) });
     if (o.knowledgeDir !== undefined) {
       // The layout, and each real project's memory folder (D-337); synthetic projects get none.
       const projects = (await listProjects(sql)).filter((p) => p.domain !== 'synthetic').map((p) => p.name);
@@ -336,6 +365,10 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
+  let quick: QuickPool | null = null;
+  // The Knowledge conversation's readings in flight (their agy calls), and whether stop has begun: see teardown.
+  let readings = 0;
+  let stopping = false;
   let codexPoller: CodexPoller | null = null;
   let agyPoller: AgyPoller | null = null;
   let owntracks: OwnTracksListener | null = null;
@@ -343,7 +376,13 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await owntracks?.stop();
     await codexPoller?.stop();
     await agyPoller?.stop();
+    stopping = true; // no new reading starts a model call
     await web?.stop();
+    // The warm processes and their gate sessions (a halt or the stop grace already killed the processes, if it came).
+    await quick?.close().catch((err: unknown) => log.warn('quick pool close failed', { error: err instanceof Error ? err.name : 'Error' }));
+    // A Knowledge reading the cockpit started and nobody can read any more: its agy child (its own process group) would
+    // outlive serve. orch has stopped and the quick pool is closed, so what is left registered is the cockpit's.
+    if (readings > 0) log.warn('stop: knowledge readings killed', { readings, killed: killAll() });
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
@@ -360,7 +399,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
     // The agent session tools' hooks (orch's missions and notifications), filled below.
     const tools: AgentTools = {};
-    const mcp = createMcpServer({ sql, gate, log, tools, ...(o.mcpObserve ? { observe: o.mcpObserve } : {}) });
+    const mcp = createMcpServer({ sql, gate, log, tools, dataDir: o.dataDir, ...(o.mcpObserve ? { observe: o.mcpObserve } : {}) });
     servers.push(mcp);
     const mcpPort = await listen(mcp, o.mcp.host, o.mcp.port);
     const loopback = (h: string): string => (h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h);
@@ -391,11 +430,46 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     if (o.owntracks) {
       owntracks = startOwnTracks({ ...o.owntracks, sql, haltSentinel: o.haltSentinel, log, now: clock.now });
     }
+    // The owner turns' live views and Stop (D-434): process memory, shared by the turns and the cockpit that shows them.
+    const turnLive = createTurnLive();
+    // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). No session cap on
+    // a codex account (D-316).
+    const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models }) : null;
+    // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
+    // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279); /quick never
+    // lists them either.
+    const mutedConversations = cockpitConversations(o.telegram ?? null);
+    // The quick answers (D-428): one warm spare started now, never while halted (the pool reads the sentinel).
+    if (o.web && o.quick) {
+      quick = createQuickPool({ sql, gate, picker, spawn: o.quick.spawn, knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir),
+        log, ...(o.quick.warmUp === undefined ? {} : { warmUp: o.quick.warmUp }) });
+    }
+    // The Knowledge conversation's model calls (/knowledge/ask, D-435): on the agy step engine, made below; counted, so stop
+    // can end a reading still running (teardown).
+    let knowledgeCall: (() => ArchiveCall) | null = null;
+    const knowledgeAsk = {
+      call: (): ArchiveCall | null => {
+        const c = knowledgeCall?.() ?? null;
+        if (c === null) return null;
+        return async (page) => {
+          if (stopping) throw new Error('serve is stopping');
+          readings++;
+          try {
+            return await c(page);
+          } finally {
+            readings--;
+          }
+        };
+      },
+    };
     if (o.web) {
       web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log,
-        knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir) });
-      log.info('web cockpit listening', { url: web.url, push: web.push !== null });
+        knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir), turnLive,
+        quick: quick ? { pool: quick, exclude: mutedConversations, lane: quickLaneState(picker) } : null,
+        knowledgeAsk });
+      log.info('web cockpit listening', { url: web.url, push: web.push !== null, quick: quick !== null });
     }
+    void quick?.start().catch((err: unknown) => log.warn('quick spare not started', { error: err instanceof Error ? err.name : 'Error' }));
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
     const worktreesDir = join(o.dataDir, 'worktrees');
@@ -411,7 +485,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       await webReplied?.(r);
     };
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
-      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
+      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied, live: turnLive });
     // The codex accounts' windows (plan C7): polled every 5 min, never while halted; nothing at all without an account.
     // Its hooks meter the codex sessions missions are pinned to (D-305): each `account/rateLimits/updated` merged into
     // plan_windows, one ledger row per turn (D-303).
@@ -435,20 +509,21 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const agyMeter = agyPoller;
     const agySteps = agy && agyMeter ? createAgyStepEngine({ lane: agy.lane, haltSentinel: o.haltSentinel, log, ...(o.pool ? { routes: stepRoutes(o.pool.models) } : {}),
       onCall: (c) => agyMeter.onCall(c) }) : null;
+    // The Knowledge conversation reads as the preview does (D-418): absorb's model on the Gemini plan, low thinking, one
+    // meter token per reading.
+    if (agySteps) {
+      const absorb = (o.pool ? stepRoutes(o.pool.models) : defaultRoutes())['absorb'];
+      if (absorb) {
+        knowledgeCall = () => {
+          const token = randomUUID(); // no gate session: the reading writes nothing; the ledger groups its calls by it
+          return verifiedCall(agySteps, { sessionId: token, sessionToken: token, lane: 'gemini-plan',
+            target: { provider: absorb.provider, model: absorb.model, thinking: 'low' } });
+        };
+      }
+    }
     const stepEngine = typeof o.stepEngine === 'function'
       ? o.stepEngine({ ...(codexSteps ? { openai: codexSteps } : {}), ...(agySteps ? { agy: agySteps } : {}) }) : o.stepEngine;
     const steps = createStepPorts(stepEngine, { systemDir }); // the step charters from the same system dir as the agents
-    // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). No session cap on
-    // a codex account (D-316).
-    const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models }) : null;
-    // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
-    // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
-    const forumChatId = o.telegram?.forumChatId ?? null;
-    const mutedConversations = o.telegram ? [
-      ...(o.telegram.botId === undefined ? [] : [`telegram:${o.telegram.botId}`]),
-      ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
-      ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
-    ] : [];
     // knowledge/ with the owner's private remote (D-357): at start, every 5 min, after each commit; never while halted.
     const knowledgeSync = startKnowledgeSync({ sql, dir: knowledgeDir, remote: o.knowledgeRemote ?? null, halted: () => watcher.halted(),
       log, everyMs: o.knowledgeSyncMs ?? SYNC_EVERY_MS });
@@ -470,6 +545,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     return {
       proxyUrl, mcpUrl, gate, notifier,
       async stop() {
+        stopping = true; // a Knowledge question asked while orch stops starts no reading
         const grace = setTimeout(() => {
           const killed = killAll();
           if (killed > 0) log.warn('stop: model children killed after the grace period', { killed });
@@ -511,6 +587,7 @@ export const main: EntryMain = async (argv) => {
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
   const { loadCheckedModels } = await import('./runner/models.js');
+  const { createWarmSpawn } = await import('./harness/warm.js');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
   // The route table of this instance's system dir (D-285, D-286), before anything else reads a route: a file that
@@ -626,6 +703,8 @@ export const main: EntryMain = async (argv) => {
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),
+      // The quick answers' warm processes (D-428): the same binary, proxy and lanes as the Lead sessions.
+      quick: { spawn: createWarmSpawn({ proxyUrl, credentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' }) },
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
       heartbeatMs: 60_000,

@@ -818,9 +818,10 @@ export interface AbsorbMigration {
   mark: string | null;
 }
 
-class DryRun extends Error {
-  readonly result: AbsorbMigration;
-  constructor(result: AbsorbMigration) {
+/** A dry run's way out of its transaction: everything rolls back, the result is kept. */
+class DryRun<T> extends Error {
+  readonly result: T;
+  constructor(result: T) {
     super('dry run');
     this.result = result;
   }
@@ -881,7 +882,53 @@ export async function migrateQueuedQreads(sql: Sql, opts: { dryRun?: boolean; ac
       return result;
     });
   } catch (e) {
-    if (e instanceof DryRun) return e.result;
+    if (e instanceof DryRun) return e.result as AbsorbMigration;
+    throw e;
+  }
+}
+
+// ─────────────────────────────── history the rebuild covered (D-429) ───────────────────────────────
+
+export interface AbsorbCovered {
+  dryRun: boolean;
+  by: string;
+  /** Per source asked for, the messages routed to the pass that are now recorded as read (0 on a second run). */
+  marked: Record<string, number>;
+}
+
+/**
+ * `sbrain absorb covered` (D-429): the history of `sources` that an offline rebuild (`sbrain absorb rebuild`, commit
+ * `by`) already read into knowledge/ is recorded as read, per message, as the pass records its own reading: an `absorb`
+ * stage with no run and no ask (`covered_by: rebuild:<by>`). The pass's jobs of those sources then end as 'nothing'
+ * before any session or STYLE.md job; scheduleRetrospective revisits no reading without a run; the brief finds no ask.
+ * No memory text changes. One transaction with its audit row; a message already read keeps its own record; a second
+ * run marks nothing; `dryRun` counts and rolls back. Serve is stopped first (the runbook, cli/absorb.ts).
+ */
+export async function markCovered(sql: Sql, opts: { sources: readonly string[]; by: string; dryRun?: boolean; actor?: string }): Promise<AbsorbCovered> {
+  const sources = [...new Set(opts.sources)];
+  try {
+    return await sql.begin(async (tx) => {
+      const known = await tx<{ id: string }[]>`SELECT id FROM sources WHERE id = ANY(${sources}::text[])`;
+      const unknown = sources.filter((s) => !known.some((k) => k.id === s));
+      if (unknown.length > 0) throw new Error(`absorb covered: unknown source${unknown.length === 1 ? '' : 's'}: ${unknown.join(', ')}`);
+      const rows = await tx<{ source: string; n: number }[]>`
+        WITH marked AS (
+          INSERT INTO event_stages (event_id, stage, result)
+          SELECT e.id, 'absorb', ${tx.json({ run: null, asks: [], covered_by: `rebuild:${opts.by}` })}
+          FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+          WHERE e.source_id = ANY(${sources}::text[])
+            AND NOT EXISTS (SELECT 1 FROM event_stages a WHERE a.event_id = e.id AND a.stage = 'absorb')
+          ON CONFLICT (event_id, stage) DO NOTHING
+          RETURNING event_id)
+        SELECT e.source_id AS source, count(*)::int AS n FROM marked m JOIN events e ON e.id = m.event_id GROUP BY e.source_id`;
+      const marked = Object.fromEntries(sources.map((s) => [s, rows.find((r) => r.source === s)?.n ?? 0]));
+      const result: AbsorbCovered = { dryRun: opts.dryRun === true, by: opts.by, marked };
+      await audit(tx, { actor: opts.actor ?? 'owner:cli', event: 'absorb.covered', payload: result as unknown as JsonObject });
+      if (opts.dryRun) throw new DryRun(result);
+      return result;
+    });
+  } catch (e) {
+    if (e instanceof DryRun) return e.result as AbsorbCovered;
     throw e;
   }
 }

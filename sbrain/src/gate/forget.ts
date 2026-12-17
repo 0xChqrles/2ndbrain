@@ -11,8 +11,11 @@
 //                redactNotes replaces the lines of the knowledge repository's notes (and of the indexes' "To check"
 //                sections, where the web cockpit's flags go) that copy a forgotten fragment, and the commit goes through
 //                the commit queue (D-347), in the same transaction, the owner's flags and corrections from the web
-//                cockpit (knowledge_feedback, issue #103) lose the texts that show a fragment or name a forgotten id, and
-//                the audit row is appended
+//                cockpit (knowledge_feedback, issue #103) lose the texts that show a fragment or name a forgotten id, the
+//                quick answers (runs trigger `quick`, D-428; 0052 forget_quick_answers) lose their text and question when
+//                they answer a forgotten message or show a fragment, and the audit row is appended
+//   lastForget   the newest forget's audit seq: serve's processes that keep answers in memory (the quick pool's warm
+//                conversation, the Knowledge conversation) drop them when it moves, since a forget runs in the CLI's process
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
 // nothing in it is rewritten.
@@ -90,6 +93,18 @@ export interface ForgetCounts {
   send_lessons: number;
   /** The owner's web flags and corrections (knowledge_feedback, issue #103) whose texts were redacted. */
   feedback: number;
+  /** Quick answers (runs trigger `quick`, D-428) whose text and question were wiped. */
+  quick_answers: number;
+}
+
+/**
+ * The newest forget's audit seq, null before the first (the partial index audit_log_forgotten makes it one index probe).
+ * A forget runs in the CLI's process: what serve keeps in memory (a warm quick-answer conversation, the Knowledge
+ * conversation) is dropped by its holder when this moves.
+ */
+export async function lastForget(sql: Db): Promise<string | null> {
+  const [r] = await sql<{ seq: string | null }[]>`SELECT max(seq)::text AS seq FROM audit_log WHERE event = 'memory.forget'`;
+  return r?.seq ?? null;
 }
 
 /** What the gate needs to reach the notes (D-347): the repository and the commit queue (orch fills it; the gate calls no git). */
@@ -200,7 +215,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
         await invalidateProposal(tx, p.id, 'forgotten');
         invalidated++;
       }
-      const [r] = await tx<{ out: Omit<ForgetCounts, 'notes' | 'send_lessons'> & { files: string[]; fragments: string[] } }[]>`
+      const [r] = await tx<{ out: Omit<ForgetCounts, 'notes' | 'send_lessons' | 'quick_answers'> & { files: string[]; fragments: string[] } }[]>`
         SELECT memory_forget('gate:owner', ${input.kind}, ${input.target}, ${actionId}) AS out`;
       if (!r) throw new Error('memory_forget returned nothing');
       // The fragments are content: they reach the notes and are never stored (not in the audit row, not in a job).
@@ -236,8 +251,13 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
           target = CASE WHEN f.t THEN '[forgotten]' ELSE k.target END
         FROM f WHERE f.id = k.id AND (f.n OR f.q OR f.t)
         RETURNING k.id`;
+      // The quick answers (D-428): one run each, trigger `quick` with a fresh ref, so memory_forget's trigger-ref rules never
+      // reach them; an answer to a forgotten message, or one whose text or question shows a fragment, loses both
+      // (migration 0052).
+      const [qa] = await tx<{ n: number }[]>`SELECT forget_quick_answers(${sc.s.events}::text[], ${fragments}::text[]) AS n`;
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
-      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, feedback: feedback.length };
+      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, feedback: feedback.length,
+        quick_answers: qa?.n ?? 0 };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
         // Ids, never words: a file pinned before this still cites them, and must not be shown as evidence (D-422).
         payload: { kind: input.kind, target: input.target, invalidated, ...counts, forgotten: sc.s.events } });

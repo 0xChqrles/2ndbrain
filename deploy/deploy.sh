@@ -4,15 +4,18 @@
 #
 #   sudo sh /srv/sbrain/app/deploy/deploy.sh [--no-pull] [--no-restart] [--ref <branch>]
 #
-# In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
+# In order: git pull --ff-only (unless --no-pull); stop a standalone cockpit (`sbrain cockpit web` run as the
+# transient unit sbrain-cockpit-web: it runs from the dist the build replaces, and holds the port serve's web cockpit
+# binds); pnpm install --frozen-lockfile --ignore-scripts and build; the
 # pinned Claude Code CLI for the step runner and the agent sessions, the pinned Codex CLI for the codex lane and the
 # pinned Antigravity CLI for the Writer's gemini-plan lane (each reinstalled only when its pin changes); the WhatsApp
-# sidecar built with the pinned Go (deploy/whatsapp/pin); stop sbrain;
-# sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
-# stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
-# migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257; 0017 narrows
-# agents.runtime, D-278): no old process may
-# run on the new schema. Pending approvals survive a deploy (the action hash names no policy state), except, across
+# sidecar built with the pinned Go (deploy/whatsapp/pin); the systemd units, tmpfiles.d and the CLI wrapper from this
+# checkout, then daemon-reload (the repo's units are the reference, D-323: the host's copies were only ever written by
+# provision.sh, so a unit change never reached a running host before); stop sbrain; sbrain migrate (forward-only);
+# start sbrain, wait until it holds its lock and enable it, so a reboot brings it back (unless --no-restart, which
+# leaves it stopped and its enablement as it was); sbrain selftest. Every step stops the deploy on failure. serve is
+# stopped before migrating because a migration may contract the schema (0014 drops columns the previous code writes,
+# D-256, D-257; 0017 narrows agents.runtime, D-278): no old process may run on the new schema. Pending approvals survive a deploy (the action hash names no policy state), except, across
 # 0014, a card that needed step-up (R3 or a new recipient): its rendered card changes, so the next tap invalidates it
 # (card_changed) and nothing executes from it; re-propose those (D-284 (16)). Stages are idempotent from domain state
 # (D-72), so a stop mid-flow is safe (the crash suite proves it).
@@ -45,6 +48,11 @@ if [ "$PULL" = 1 ]; then
   git pull -q --ff-only
 fi
 REV=$(git rev-parse --short HEAD 2>/dev/null || echo local)
+
+say "stop the standalone cockpit"
+# `sudo sbrain cockpit web` under systemd-run (README "Operating"): serve runs the same cockpit on the same port, and
+# the build below replaces the dist it runs from. Not there (the usual case): nothing to stop.
+systemctl stop sbrain-cockpit-web 2>/dev/null || true
 
 say "install and build ($REV)"
 corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
@@ -143,6 +151,14 @@ fi
   && mv bin/sbrain-whatsapp.new bin/sbrain-whatsapp)
 sbrain/sidecars/whatsapp/bin/sbrain-whatsapp version
 
+say "units, tmpfiles, wrapper"
+# The same files as provision.sh installs. A running serve keeps its old settings until the restart below.
+install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
+install -m 0644 deploy/tmpfiles.d/sbrain.conf /etc/tmpfiles.d/sbrain.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/sbrain.conf
+install -m 0755 deploy/bin/sbrain /usr/local/bin/sbrain
+systemctl daemon-reload
+
 say "stop sbrain, migrate"
 # A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op. Stopping it
 # also kills every agent session (systemd kills the unit's whole cgroup, root-owned sudo children included); the Lead
@@ -162,6 +178,8 @@ if [ "$RESTART" = 1 ]; then
     fi
     sleep 1
   done
+  # Started and holding its lock: from now on a reboot starts it too (a unit stopped by hand was left disabled).
+  systemctl enable -q sbrain
 fi
 
 say "selftest"

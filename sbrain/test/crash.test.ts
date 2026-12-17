@@ -247,7 +247,8 @@ function spawnChild(dataDir: string, dbUrl: string, tgUrl: string, crashAt: stri
   let out = '';
   proc.stderr?.on('data', (b: Buffer) => { err += b.toString('utf8'); });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    proc.once('exit', (code, signal) => resolve({ code, signal }));
+    // 'close', not 'exit': 'exit' can come before the last stderr chunk (the crash point's own line) is read.
+    proc.once('close', (code, signal) => resolve({ code, signal }));
   });
   const ready = new Promise<void>((resolve, reject) => {
     proc.stdout?.on('data', (b: Buffer) => {

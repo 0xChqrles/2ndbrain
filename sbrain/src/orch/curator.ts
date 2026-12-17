@@ -68,6 +68,8 @@ const PROJECT_INDEX_RE = /^projects\/([a-z0-9][a-z0-9_-]{0,31})\/PROJECT\.md$/;
 /** The owner's drop folder (D-357) and its README, which stays. */
 const INBOX = 'inbox/';
 const INBOX_README = 'inbox/README.md';
+/** The owner's clarifications of the memory, committed by sbrain on the owner's word: the owner's content (D-357). */
+const OWNER_NOTE_RE = /^archive\/owner-[^/]+\.md$/;
 /** The author email of every commit sbrain and its agents make; any other author is the owner (D-357). */
 const SBRAIN_EMAIL = 'sbrain@localhost';
 /** A file with at least this many lines at the base that lost more than half of them was rewritten (C4) [ASSUMPTION]. */
@@ -126,6 +128,11 @@ export async function ownerEdits(dir: string, watermark: string | null, rev: str
   return [...files].sort();
 }
 
+/** The owner's clarifications at `rev` (`archive/owner-*.md`), sorted: corrections filed under sbrain's own identity. */
+export async function ownerClarifications(dir: string, rev: string): Promise<string[]> {
+  return list(await git(dir, ['ls-tree', '-z', '--name-only', rev, '--', 'archive/'])).filter((p) => OWNER_NOTE_RE.test(p)).sort();
+}
+
 /** The roots at `rev`: the root, then every project with a PROJECT.md. */
 async function rootsAt(dir: string, rev: string): Promise<string[]> {
   const projects = list(await git(dir, ['ls-tree', '-r', '-z', '--name-only', rev, '--', 'projects/']))
@@ -167,9 +174,11 @@ export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 
     const key = `curator:${root}:${date}`;
     const [seen] = await deps.sql`SELECT 1 FROM jobs WHERE task = 'curator' AND job_key = ${key} LIMIT 1`;
     if (seen) continue;
-    // A postponed root job will include the missed nights. Never share its worktree with a second job.
+    // A postponed root job will include the missed nights. Never share its worktree with a second job. A retrospective
+    // has a worktree and branch of its own (workspace 'retrospective') and merges one at a time with sleep: a queued one,
+    // deferring for its lane, never holds the night's sleep back (D-433).
     const [pending] = await deps.sql`SELECT 1 FROM jobs WHERE task='curator' AND payload->>'root'=${root}
-      AND status IN ('queued','running') LIMIT 1`;
+      AND NOT (payload ? 'retrospective') AND status IN ('queued','running') LIMIT 1`;
     if (pending) continue;
     if ((await pendingNotes(dir, head, root)).notes.length === 0 && (root !== 'root' ||
       ((await inboxItems(dir, head)).length === 0 && !(await pendingObservations(dir, head)).length && (await pendingSleep(deps.sql, dir, head, date, timeZone)).length === 0))) continue;
@@ -188,6 +197,36 @@ export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 
       { root: 'root', date: period + '-01', retrospective: 'monthly', scheduled: date }, { jobKey: key })) out.push('root');
   }
   return out;
+}
+
+/** What `sbrain absorb sleep` did: queued a root job, moved the queued one to now, or found one running. */
+export interface SleepNow { status: 'queued' | 'advanced' | 'running'; key: string }
+
+/**
+ * `sbrain absorb sleep` (D-433): the root's sleep now, not at tonight's curator_time. Only a job is written: serve's
+ * runner claims it like the night's, so it is safe while serve runs. A root job already pending (a postponed night) is
+ * the catch-up: its run_at moves to now, never a second job on its worktree. Otherwise `curator:root:<today>` is
+ * queued; it files every day before today, and tonight's tick, finding the key, adds none.
+ */
+export async function sleepNow(sql: Sql, now: Date, timeZone: string): Promise<SleepNow> {
+  return sql.begin(async (tx) => {
+    // Two of these at once queue one job, not two.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('curator:root:now'))`;
+    const [p] = await tx<{ id: string; status: string; key: string | null }[]>`
+      SELECT id::text, status, job_key AS key FROM jobs WHERE task = 'curator' AND payload->>'root' = 'root'
+        AND NOT (payload ? 'retrospective') AND status IN ('queued', 'running') ORDER BY id LIMIT 1 FOR UPDATE`;
+    if (p?.status === 'running') return { status: 'running', key: p.key ?? p.id };
+    if (p) {
+      await tx`UPDATE jobs SET run_at = now() WHERE id = ${p.id} AND run_at > now()`;
+      return { status: 'advanced', key: p.key ?? p.id };
+    }
+    const date = localDate(now, timeZone);
+    const key = `curator:root:${date}`;
+    if (await enqueue(tx, 'curator', { root: 'root', date } satisfies CuratorJob, { jobKey: key }) === null) {
+      throw new Error(`curator: ${key} could not be queued`); // pending under that key, yet not found above: never
+    }
+    return { status: 'queued', key };
+  });
 }
 
 // ─────────────────────────────── the prompt ───────────────────────────────
@@ -236,10 +275,11 @@ async function sendLessons(sql: Db, now: Date): Promise<SendLesson[]> {
 /** The session's first message (pure): the notes to merge, the owner's messages and draft reviews of the day for the root, the rules. */
 export function curatorPrompt(i: { root: string; date: string; timeZone: string; base: string; watermark: string | null;
   notes: readonly string[]; sent: readonly SentMessage[]; lessons?: readonly SendLesson[]; inbox?: readonly string[];
-  ownerEdits?: readonly string[]; sleep?: boolean }): string {
+  ownerEdits?: readonly string[]; clarifications?: readonly string[]; sleep?: boolean }): string {
   const lessons = i.lessons ?? [];
   const inbox = i.inbox ?? [];
   const owned = i.ownerEdits ?? [];
+  const clarified = i.clarifications ?? [];
   const index = indexOf(i.root);
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
@@ -261,6 +301,10 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
     ...(owned.length === 0 ? [] : [
       `Files the owner edited themselves since the last run (${owned.length}): the owner's word, as written.`,
       ...owned.map((n) => `- ${n}`),
+      '']),
+    ...(clarified.length === 0 ? [] : [
+      `The owner's clarifications (${clarified.length}): corrections the owner gave, filed by sbrain. The owner's word, as written.`,
+      ...clarified.map((n) => `- ${n}`),
       '']),
     'Rules:',
     `- Merge them into ${index}${i.root === 'root' ? ', people/, topics/ and USER.md' : `, ${i.root}/`}.`,
@@ -416,6 +460,7 @@ interface RunContext {
   notes: string[];
   inbox: string[];
   ownerEdits: string[];
+  clarifications: string[];
   sleep: SleepDay[];
   observations: string[];
   review: Review | null;
@@ -451,7 +496,7 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: s
   const lessons = c.root === 'root' && !c.review ? await sendLessons(sql, now) : [];
   const prompt = c.review ? reviewPrompt(c.review) + synthesisPrompt : curatorPrompt({
     root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
-    lessons, inbox: c.inbox, ownerEdits: c.ownerEdits, sleep: c.sleep.length > 0 }) + sleepPrompt(c.sleep)
+    lessons, inbox: c.inbox, ownerEdits: c.ownerEdits, clarifications: c.clarifications, sleep: c.sleep.length > 0 }) + sleepPrompt(c.sleep)
     + (c.root === 'root' ? synthesisPrompt : '');
   const domain = await ownerConversationDomain(sql);
   const tools = new Map<string, number>();
@@ -550,8 +595,9 @@ async function curate(deps: OrchDeps, port: AgentRunPort | undefined, dir: strin
     }
     first ??= p.watermark;
     const owned = await ownerEdits(dir, p.watermark, base, root);
+    const clarifications = !review && root === 'root' ? await ownerClarifications(dir, base) : [];
     const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
-      ownerEdits: owned, sleep, observations, review, wt, branch }, signal);
+      ownerEdits: owned, clarifications, sleep, observations, review, wt, branch }, signal);
     const merged = await mergeWorktree(dir, { tip, key: review ? 'retrospective' : root,
       mark: review ? { commit: base, period: review.period, date: review.date } : { commit: base },
       message: review ? 'Merge retrospective · ' + review.period : `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`

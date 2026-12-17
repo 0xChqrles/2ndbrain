@@ -8,6 +8,7 @@ may edit any definition, including its own, through a normal commit; the owner s
 | Path | What | Spec |
 |---|---|---|
 | `agents/<id>.md` | YAML frontmatter + charter, one file per agent; the file name is the id with `:` as `-` (`pl-template.md` is the one Project Lead definition, `pl:<project>`); a definition's body is its charter | §4.1, §4.2 |
+| `prompts/<name>.md` | owner messages code posts, comments left out: `project-bootstrap.md`, the first message of `sbrain project bootstrap <project>` | §4.2 |
 | `modes/<id>.md` | interaction mode cards with machine-checkable parts | §5.7, D-13 |
 | `models.yaml` | route → primary model, effort (or Gemini thinking), retry model, lane ladder; read by `sbrain/src/runner/models.ts`, serve stops on a bad file (D-285) | §12 |
 

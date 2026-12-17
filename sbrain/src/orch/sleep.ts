@@ -6,8 +6,9 @@ import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
 import { NATURES, type StateMark } from '../gate/state.js';
-import { experiences, JOURNAL, shiftDay, type Experience } from './day.js';
-import { gitOrThrow, readBlobs } from './knowledge.js';
+import { experiences, JOURNAL, localDate, shiftDay, type Experience } from './day.js';
+import { git, gitOrThrow, readBlobs } from './knowledge.js';
+import { watermark } from './pack.js';
 
 export interface SleepDay {
   day: string;
@@ -18,6 +19,7 @@ export interface SleepDay {
 const journal = (day: string) => `journal/${day.slice(0, 4)}/${day}.md`;
 const report = (day: string) => `.sleep-${day}.json`;
 const input = (day: string) => `.sbrain/sleep/${day}.jsonl`;
+const WATERMARKS = '.sbrain/watermarks.json';
 const entry = z.object({
   kind: z.enum(['observation', 'situation', 'pattern', 'summary']),
   text: z.string().trim().min(1),
@@ -43,16 +45,29 @@ function stateSuffix(s: z.infer<typeof entry>['state']): string {
   return ` · state ${JSON.stringify(mark)}`;
 }
 
+/**
+ * The owner-local day of the root's last merge (its watermark commit's date), null without one or when git no longer
+ * knows the commit: before the first journal, the days since then were never slept on (D-433).
+ */
+async function lastRootMerge(dir: string, rev: string, zone: string): Promise<string | null> {
+  const wm = watermark((await readBlobs(dir, rev, [WATERMARKS])).get(WATERMARKS), 'root');
+  const at = wm === null ? '' : (await git(dir, ['log', '-1', '--format=%cI', wm]))?.toString('utf8').trim() ?? '';
+  const d = new Date(at);
+  return at !== '' && Number.isFinite(d.getTime()) ? localDate(d, zone) : null;
+}
+
 /** Start with yesterday. After that, also catch up missed nights and revisit late arrivals.
  * Only changed days enter a model session. Local midnight can be 23 or 25 hours apart. */
 export async function pendingSleep(sql: Db, dir: string, rev: string, night: string, zone: string,
   scheduled = night): Promise<SleepDay[]> {
-  // Before the first journal exists, a postponed job is our only record of the first due day.
+  // Before the first journal exists, a postponed job is one record of the first due day, the root's last merge the
+  // other (D-433): a first job that dead-lettered, or a night that never ran, then loses no day to the next night's job.
   const yesterday = shiftDay(scheduled < night ? scheduled : night, -1);
   const paths = (await gitOrThrow(dir, ['ls-tree', '-r', '-z', '--name-only', rev, '--', 'journal/'], 'list journal'))
     .toString().split('\0').filter((p) => JOURNAL.test(p)).sort();
   const last = paths.at(-1);
-  const since = last ? JOURNAL.exec(last)?.[1] ?? yesterday : yesterday;
+  const merged = last ? null : await lastRootMerge(dir, rev, zone);
+  const since = last ? JOURNAL.exec(last)?.[1] ?? yesterday : merged !== null && merged < yesterday ? merged : yesterday;
   // Forget redacted a page's lines: what else that day held is read again without the erased records (D-422).
   const redacted = [...await readBlobs(dir, rev, paths)].flatMap(([p, body]) => /^(?:- )?\[forgotten\]$/m.test(body) ? [JOURNAL.exec(p)![1]!] : []);
   const dates = await sql<{ day: string }[]>`

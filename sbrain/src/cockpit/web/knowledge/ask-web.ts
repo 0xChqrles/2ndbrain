@@ -22,58 +22,65 @@ export const ASK_JS = `
 })();
 `;
 
-interface Question { question: string; keywords: string; claudeOnly: boolean; knowledgeOnly: boolean }
-interface Progress { turn: number; documents: number; excerpts: number; lookups: number; trace?: ReaderTrace }
-interface Turn extends Question { started: number; progress?: Progress; answer?: Answer[]; failed?: boolean }
+export interface Question { question: string; keywords: string; claudeOnly: boolean; knowledgeOnly: boolean }
+export interface Progress { turn: number; documents: number; excerpts: number; lookups: number; trace?: ReaderTrace }
+interface Turn extends Question { started: number; progress?: Progress; answer?: Answer[]; failed?: boolean; refused?: string }
 interface Chat { nonce: string; turns: Turn[] }
 type Respond = (q: Question, history: Exchange[], update: (progress: Progress) => void) => Promise<Answer[]>;
 
-const BASIS: Readonly<Record<Basis, string>> = { fact: '', inference: 'Déduction', assumption: 'Hypothèse', projection: 'Scénario', unknown: 'Non établi' };
-const STATUS = { open: 'ouvert', closed: 'clos', recorded: 'noté' } as const;
-const WITHHELD = { 'after the date or snapshot': 'postérieur à la date ou à l’instantané', 'outside the sources': 'hors des sources choisies', erased: 'effacé' } as const;
+/** A reading that was not done, and why, in words chosen by code (the cockpit's live conversation: halted, no lane). */
+export class AskRefused extends Error {}
+
+// In English, as the rest of the Knowledge section (the answers themselves are in the question's language).
+const BASIS: Readonly<Record<Basis, string>> = { fact: '', inference: 'Inference', assumption: 'Assumption', projection: 'Scenario', unknown: 'Not established' };
+const STATUS = { open: 'open', closed: 'closed', recorded: 'recorded' } as const;
+const WITHHELD = { 'after the date or snapshot': 'after the date or the snapshot', 'outside the sources': 'outside the chosen sources', erased: 'erased' } as const;
 
 /** What one reading could see, call by call. Everything here was recorded while it ran. */
 export function traceView(trace: ReaderTrace): string {
   const link = (p: Passage) => `<a href="${esc(p.href)}">${esc(p.label)}</a>`;
-  const when = (d: Date | null) => d ? d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'jamais';
+  const when = (d: Date | null) => d ? d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never';
   const views = trace.views.map(({ about, at, situation: v }) => `<h4>${esc(about)} · ${esc(at ?? when(v.at))}</h4>
-    <ul>${v.coverage.map(c => `<li>${esc(c.source)} : dernier message ${esc(when(c.last))}${c.gap ? ' · <strong>s’arrête avant la date demandée</strong>' : ''}</li>`).join('')}
-    ${v.entries.map(e => `<li>${STATUS[e.status]}${e.closedBy ? ` le ${esc(e.closedBy.day)}` : ''} · ${esc(e.text)}${e.mark?.waits ? ` · attend : ${esc(e.mark.waits)}` : ''}</li>`).join('')}
-    ${v.withheld.map(w => `<li>écarté (${WITHHELD[w.reason]}) · ${esc(w.id)}</li>`).join('')}</ul>`).join('');
+    <ul>${v.coverage.map(c => `<li>${esc(c.source)}: last message ${esc(when(c.last))}${c.gap ? ' · <strong>stops before the date asked about</strong>' : ''}</li>`).join('')}
+    ${v.entries.map(e => `<li>${STATUS[e.status]}${e.closedBy ? ` on ${esc(e.closedBy.day)}` : ''} · ${esc(e.text)}${e.mark?.waits ? ` · waits for: ${esc(e.mark.waits)}` : ''}</li>`).join('')}
+    ${v.withheld.map(w => `<li>left out (${WITHHELD[w.reason]}) · ${esc(w.id)}</li>`).join('')}</ul>`).join('');
   const calls = trace.calls.map((c, i) => {
     const cited = new Set(c.answer?.flatMap(x => x.sources.map(p => p.href)));
-    return `<details><summary>Appel ${i + 1}${c.answer ? ' (réponse)' : ''} · ${c.sent.length} extraits, dont ${c.held} conservés · ${c.left.length} sans place</summary>
-      ${c.lookups.length ? `<p>Recherches demandées : ${c.lookups.map(esc).join(' ; ')}</p>` : ''}
-      <ol>${c.sent.map((p, n) => `<li>${link(p)}${n < c.held ? ' · conservé' : ''}${cited.has(p.href) ? ' · <strong>cité</strong>' : ''}</li>`).join('')}</ol>
-      ${c.left.length ? `<p>Trouvés, sans place dans cet appel :</p><ul>${c.left.map(p => `<li>${link(p)}</li>`).join('')}</ul>` : ''}</details>`;
+    return `<details><summary>Call ${i + 1}${c.answer ? ' (the answer)' : ''} · ${c.sent.length} excerpts, ${c.held} of them kept · ${c.left.length} with no room</summary>
+      ${c.lookups.length ? `<p>Lookups asked for: ${c.lookups.map(esc).join('; ')}</p>` : ''}
+      <ol>${c.sent.map((p, n) => `<li>${link(p)}${n < c.held ? ' · kept' : ''}${cited.has(p.href) ? ' · <strong>cited</strong>' : ''}</li>`).join('')}</ol>
+      ${c.left.length ? `<p>Found, with no room in this call:</p><ul>${c.left.map(p => `<li>${link(p)}</li>`).join('')}</ul>` : ''}</details>`;
   }).join('');
-  return `<details class="reading"><summary>Ce que cette lecture a pu voir</summary>${views}${calls}</details>`;
+  return `<details class="reading"><summary>What this reading could see</summary>${views}${calls}</details>`;
 }
 
-function showTurn(turn: Turn, last: boolean, inspect: boolean) {
+function showTurn(turn: Turn, last: boolean) {
   const elapsed = Math.floor((Date.now() - turn.started) / 1000);
   const status = turn.progress;
-  const trace = status ? `<small class="meta">Répertoire de ${status.documents} documents · ${status.excerpts} extraits en contexte · ${status.lookups} recherches complémentaires</small>` : '';
-  const waiting = `<p role="status">Neon consulte tes sources… ${elapsed} s</p>
-    <p>La réponse s’affichera ici automatiquement. <a href="${ASK_LOCATION}">Vérifier maintenant</a></p>`;
+  const trace = status ? `<small class="meta">A directory of ${status.documents} documents · ${status.excerpts} excerpts in context · ${status.lookups} more lookups</small>` : '';
+  const waiting = `<p role="status">Neon is reading your sources… ${elapsed} s</p>
+    <p>The answer shows here by itself. <a href="${ASK_LOCATION}">Check now</a></p>`;
   const evidence = (sources: Passage[]) => sources.map(s =>
     `<p><a href="${esc(s.href)}">${esc(s.label)}</a></p><blockquote>${esc(s.text)}</blockquote>`).join('');
   const sources = turn.answer?.map(({ text, detail, sources, list, basis, asOf }) => {
-    const known = [basis ? BASIS[basis] : '', asOf ? `au ${asOf}` : ''].filter(Boolean).join(' ');
+    const known = [basis ? BASIS[basis] : '', asOf ? `as of ${asOf}` : ''].filter(Boolean).join(' ');
     const title = (known ? `<small class="basis">${esc(known)}</small> ` : '') + esc(text);
     if (!detail && !sources.length) return `<p>${title}</p>`;
     const body = (detail ? `<p>${esc(detail)}</p>` : '') + evidence(sources);
     if (list) return `<details class="result-line"><summary>${title}</summary>${body}</details>`;
-    const label = [detail ? 'Détails' : '', sources.length ? sources.length + (sources.length === 1 ? ' source' : ' sources') : '']
+    const label = [detail ? 'Details' : '', sources.length ? sources.length + (sources.length === 1 ? ' source' : ' sources') : '']
       .filter(Boolean).join(' · ');
     return `<p>${title}</p><details><summary>${label}</summary>${body}</details>`;
   }).join('');
   return `<section${last ? ' id="latest"' : ''}><h2>${esc(turn.question)}</h2>
-    ${turn.keywords ? `<small>${turn.claudeOnly ? 'Tes messages à Claude' : 'Messages d’origine'} · ${esc(turn.keywords)}</small>` : ''}
-    ${turn.failed ? '<p role="alert">La réponse a échoué. Tu peux reformuler ou réessayer.</p>' : sources ?? waiting}${trace}${
-    status?.trace && (turn.answer || turn.failed) ? traceView(status.trace) + (inspect ? `<form method="get" action="${ASK_LOCATION}">
-      <label for="expect">Un message que tu attendais ici (identifiant)</label><input type="search" id="expect" name="expect">
-      <button type="submit">Où s’est-il perdu ?</button></form>` : '') : ''}</section>`;
+    ${turn.keywords ? `<small>${turn.claudeOnly ? 'Your messages to Claude' : 'Original messages'} · ${esc(turn.keywords)}</small>` : ''}
+    ${turn.failed ? `<p role="alert">${turn.refused ? esc(turn.refused) : 'The answer failed. Rephrase it or ask again.'}</p>` : sources ?? waiting}${trace}${
+    status?.trace && (turn.answer || turn.failed) ? traceView(status.trace) : ''}</section>`;
+}
+
+/** Whether the latest reading can be checked against one expected record (its trace is there). */
+function checkable(turn: Turn | undefined): boolean {
+  return !!turn?.progress?.trace && !!(turn.answer || turn.failed);
 }
 
 /** `explain`: says how far a record got in a reading (trace.ts). Without it the form to ask is not shown. */
@@ -103,7 +110,10 @@ export function previewChat(respond: Respond, explain?: (trace: ReaderTrace, id:
         [{ question: t.question, answer: t.answer.map(a => [a.text, a.detail].filter(Boolean).join(' ')).join('\n') }] : []);
       const turn: Turn = { started: Date.now(), question, keywords: form.has('knowledgeOnly') ? '' : form.get('keywords')?.trim() ?? '', claudeOnly: form.has('claude'), knowledgeOnly: form.has('knowledgeOnly') };
       chat.turns.push(turn);
-      void respond(turn, history, progress => { turn.progress = progress; }).then(answer => { turn.answer = answer; }, () => { turn.failed = true; });
+      void respond(turn, history, progress => { turn.progress = progress; }).then(answer => { turn.answer = answer; }, (e: unknown) => {
+        turn.failed = true;
+        if (e instanceof AskRefused) turn.refused = e.message;
+      });
       return true;
     },
     /** One expected record against the latest reading: null when there is none to check. It reads, it asks no model. */
@@ -111,24 +121,32 @@ export function previewChat(respond: Respond, explain?: (trace: ReaderTrace, id:
       const trace = current(device).turns.at(-1)?.progress?.trace;
       return trace && explain && UUID.test(id.trim()) ? explain(trace, id.trim().toLowerCase()) : null;
     },
-    render(device: string, csrf: string, note: string | null = null) {
+    /** Drops every device's conversation (a forget: an answer may quote what was forgotten). */
+    clear() { chats.clear(); },
+    /** `draft`: a question that was not taken, shown back in the field so nothing typed is lost, even while busy. */
+    render(device: string, csrf: string, note: string | null = null, draft: string | null = null) {
       const chat = current(device);
       const busy = pending(chat);
       const start = `<form method="post" action="${ASK_LOCATION}"><input type="hidden" name="_csrf" value="${esc(csrf)}"><input type="hidden" name="nonce" value="${chat.nonce}">`;
-      const body = `<div class="ask"><h1>Interroger ma mémoire</h1>
-        <p class="meta">Gemini 4 Neon · Lecture seule · Discussion temporaire sur cet appareil</p>
-        ${chat.turns.map((t, i) => showTurn(t, i === chat.turns.length - 1, !!explain && i === chat.turns.length - 1)).join('')}
+      // The next question straight under the latest answer; the check of a missing message after it, said in words.
+      const check = explain && checkable(chat.turns.at(-1)) ? `<form method="get" action="${ASK_LOCATION}" class="ask-check">
+      <label for="expect">A message you expected in this answer? Paste its id to see where this reading lost it.</label>
+      <input type="search" id="expect" name="expect" placeholder="Message id"><button type="submit">Where was it lost?</button></form>` : '';
+      const body = `<div class="ask"><h1>Ask my memory</h1>
+        <p class="meta">Gemini 4 Neon · Read only · A temporary conversation on this device</p>
+        ${chat.turns.map((t, i) => showTurn(t, i === chat.turns.length - 1)).join('')}
         ${note ? `<p role="status">${esc(note)}</p>` : ''}
-        ${busy ? '' : start + `<label for="question">Ta question</label>
-        <textarea required id="question" name="question" rows="3" placeholder="Qu’est-ce qui a changé depuis l’année dernière ?"></textarea>
-        <details><summary>Options de recherche</summary>
-          <label for="keywords">Mots à rechercher dans les messages (facultatif)</label>
-          <input type="search" name="keywords" id="keywords" placeholder="Un prénom, un lieu…">
-          <label><input type="checkbox" name="claude" value="1"> Limiter les messages à mes questions à Claude</label>
-        <label><input type="checkbox" name="knowledgeOnly" value="1"> Utiliser seulement les fiches et les synthèses</label>
-        </details><p>Neon consulte le répertoire et peut rechercher des messages d’origine. Gemini reçoit la question, le contexte de la discussion et les extraits utiles.</p>
-        <button type="submit">Poser ma question</button></form>` +
-        (chat.turns.length ? start + '<button name="reset" value="1">Nouvelle discussion</button></form>' : '')}
+        ${busy && draft === null ? '' : start + `<label for="question">Your question</label>
+        <textarea required id="question" name="question" rows="3" placeholder="What changed since last year?">${esc(draft ?? '')}</textarea>
+        <details><summary>Search options</summary>
+          <label for="keywords">Words to look for in the messages (optional)</label>
+          <input type="search" name="keywords" id="keywords" placeholder="A first name, a place…">
+          <label><input type="checkbox" name="claude" value="1"> Only my questions to Claude among the messages</label>
+        <label><input type="checkbox" name="knowledgeOnly" value="1"> Only the files and the summaries</label>
+        </details><p>Neon reads the directory and can look up original messages. Gemini gets the question, the conversation so far and the useful excerpts.</p>
+        <button type="submit">Ask</button></form>`}
+        ${busy ? '' : check}
+        ${chat.turns.length && !busy ? start + '<button name="reset" value="1">New conversation</button></form>' : ''}
         </div>`;
       return { busy, body };
     },
@@ -145,15 +163,19 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function snapshotChat(sql: Db, call: ArchiveCall, given: Omit<EvidenceOptions, 'at'> & { at: Date | (() => Date); profiles?: PersonCard[] }) {
   const read = memoryReader(given.files, given.profiles ?? []);
   const now = (): EvidenceOptions => ({ ...given, at: typeof given.at === 'function' ? given.at() : given.at });
+  return previewChat((q, history, update) => readWith(sql, call, read, now(), q, history, update),
+    async (trace, id) => (await explainRecord(sql, trace, id, { known: given.known ?? null, sources: given.sources ?? null, scope: given.scope ?? null, at: now().at })).text);
+}
+
+/** One reading of `q` by `read` (memoryReader over `o.files`), with the evidence of `o` unless only the files are asked. */
+export async function readWith(sql: Db, call: ArchiveCall, read: ReturnType<typeof memoryReader>, o: EvidenceOptions, q: Question,
+  history: Exchange[], update: (progress: Progress) => void): Promise<Answer[]> {
   // "My questions to Claude": the owner's own messages in the Claude exports.
-  const evidence = async (o: EvidenceOptions, claudeOnly: boolean) => !claudeOnly ? snapshotEvidence(sql, o) : snapshotEvidence(sql, { ...o, ownerOnly: true,
+  const evidence = async (claudeOnly: boolean) => !claudeOnly ? snapshotEvidence(sql, o) : snapshotEvidence(sql, { ...o, ownerOnly: true,
     sources: (await sql<{ id: string }[]>`SELECT id FROM sources WHERE connector = 'claude_export'`).map((x) => x.id).filter((id) => !o.sources || o.sources.includes(id)) });
-  return previewChat(async (q, history, update) => {
-    const trace = readerTrace(q.question);
-    const o = now();
-    return read(call, { question: q.question, keywords: q.keywords, history, date: localDate(o.at, o.zone), trace,
-      onRead: (stats) => update({ ...stats, trace }), ...(q.knowledgeOnly ? {} : { evidence: await evidence(o, q.claudeOnly) }) });
-  }, async (trace, id) => (await explainRecord(sql, trace, id, { known: given.known ?? null, sources: given.sources ?? null, scope: given.scope ?? null, at: now().at })).text);
+  const trace = readerTrace(q.question);
+  return read(call, { question: q.question, keywords: q.keywords, history, date: localDate(o.at, o.zone), trace,
+    onRead: (stats) => update({ ...stats, trace }), ...(q.knowledgeOnly ? {} : { evidence: await evidence(q.claudeOnly) }) });
 }
 
 export const ASK_CSS = `

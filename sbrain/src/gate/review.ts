@@ -96,6 +96,33 @@ export async function openCards(sql: Db): Promise<CardView[]> {
   return rows.map(toView);
 }
 
+/**
+ * The drafts the owner's turns of one cockpit thread wrote (D-434): those of the runs `run:<agent>:message:<owner
+ * message>` of the thread (gate/activation.ts; a Redo keeps its base's activation, gate/drafts.ts). Every card with a
+ * review state but the superseded ones, oldest first, with the owner message whose turn wrote it. Light enough to run
+ * every second (the unique slot index on agent and activation): no join to events.
+ */
+const THREAD_DRAFTS = `
+  SELECT d.id::text AS draft_id, d.review, m.id::text AS message_id
+  FROM threads t JOIN messages m ON m.thread_id = t.id AND m.author = 'owner'
+    JOIN message_drafts d ON d.agent_id = t.agent_id AND d.activation = 'run:' || t.agent_id || ':message:' || m.id::text
+  WHERE t.id = $1 AND d.review IS NOT NULL AND d.review <> 'superseded'
+  ORDER BY d.created_at, d.id`;
+
+/** The thread's cards as (draft, state, message): what changes when a card appears or is decided. */
+export async function threadCardStates(sql: Db, threadId: string): Promise<{ draft_id: string; review: CardState; message_id: string }[]> {
+  return sql.unsafe(THREAD_DRAFTS, [threadId]);
+}
+
+/** The thread's cards, each with the owner message whose turn wrote it: shown inline on the thread's page. */
+export async function threadCards(sql: Db, threadId: string): Promise<(CardView & { message_id: string })[]> {
+  const ids = await threadCardStates(sql, threadId);
+  if (ids.length === 0) return [];
+  const rows = await sql.unsafe<ViewRow[]>(`${VIEW} WHERE d.id = ANY($1::uuid[]) ORDER BY d.created_at, d.id`, [ids.map((r) => r.draft_id)]);
+  const of = new Map(ids.map((r) => [r.draft_id, r.message_id]));
+  return rows.map((r) => ({ ...toView(r), message_id: of.get(r.draft_id) ?? '' }));
+}
+
 export type ReviewResult =
   | { ok: true; outcome: 'sent' | 'edited' | 'redrafting' | 'dropped' | 'await'; proposal_id?: string }
   | { ok: false; reason: string };
@@ -314,11 +341,14 @@ export async function replaceCard(sql: Sql, input: { baseId: string; newId: stri
   });
 }
 
-/** The cards with no notification yet (orch's outbox tick posts them). */
+/**
+ * The cards with no notification yet (orch's outbox tick posts them). A quick answer's draft (activation `quick:`,
+ * gate/quickdraft.ts, D-428) is never posted: the owner made it with a Send tap on the page they are looking at.
+ */
 export async function unpostedCards(sql: Db): Promise<string[]> {
   const rows = await sql<{ id: string }[]>`
     SELECT d.id::text FROM message_drafts d
-    WHERE d.review = 'waiting'
+    WHERE d.review = 'waiting' AND d.activation NOT LIKE 'quick:%'
       AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.kind = 'send' AND n.dedup_key = 'send:' || d.id::text)
     ORDER BY d.created_at, d.id`;
   return rows.map((r) => r.id);

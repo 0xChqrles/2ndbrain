@@ -135,7 +135,7 @@ describe.skipIf(!TEST_DB_URL)('loadAgents (live database)', () => {
 
   it('makes the production rows, idempotently; keeps a paused agent paused and revives a retired placeholder', async () => {
     const first = await loadAgents(db.sql, DEFAULT_SYSTEM_DIR);
-    expect(first).toEqual({ loaded: ['curator', 'main', 'mission', 'qreader', 'recap', 'reviewer', 'writer'], errors: [] });
+    expect(first).toEqual({ loaded: ['curator', 'main', 'mission', 'qreader', 'recap', 'reviewer', 'writer'], errors: [], leads: [] });
     const rows = await db.sql<{ id: string; role: string; runtime: string; def: Record<string, unknown>; status: string }[]>`
       SELECT id, role, runtime, def, status FROM agents ORDER BY id`;
     expect(rows.map((r) => [r.id, r.role, r.runtime, r.status])).toEqual([

@@ -5,6 +5,7 @@
 import type { Sql } from '../../../core/db.js';
 import type { Logger } from '../../../core/log.js';
 import type { GateDeps } from '../../../gate/gateway.js';
+import type { LiveAsk } from './conversation.js';
 
 export interface KnowledgeDeps {
   sql: Sql;
@@ -15,6 +16,9 @@ export interface KnowledgeDeps {
   /** The instance's data directory (for the rebuild candidate's `rebuild/status.json`); null when unknown. */
   dataDir: string | null;
   log?: Logger;
+  /** The conversation over the live memory (conversation.ts): serve's. Absent: serve is not running here (`sbrain cockpit
+   * web` alone), and /knowledge/ask says so. */
+  ask?: LiveAsk | null;
 }
 
 /** A request routed to the Knowledge section. `body` is set on POST, after the server checked the form token. */
@@ -33,7 +37,7 @@ export interface KnowledgeRequest {
 
 export type KnowledgeResponse =
   /** `body`: the whole page body, built with layout.ts knowledgeBody (chrome, main column, optional evidence aside). */
-  | { kind: 'page'; status?: number; title: string; body: string }
+  | { kind: 'page'; status?: number; title: string; body: string; refreshSec?: number | null }
   | { kind: 'redirect'; to: string };
 
 /** A sub-module's routes: a response for a path it owns, null for any other. */

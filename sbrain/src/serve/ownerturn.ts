@@ -9,7 +9,9 @@
 //   • a Project Lead: its persistent worktree, held for the turn after a fetch of the project's base (D-273, D-274).
 //     A side worktree (the Lead's own is busy) has no transcript to resume, so the turn starts a fresh session seeded
 //     with the conversation so far.
-// Orch opens and closes the turn's session and validates the reply against the mode card.
+// Orch opens and closes the turn's session and validates the reply against the mode card. The turn's live view and the
+// owner's Stop (D-434): orch's signal goes to the driver (an abort kills the session's whole tree), and the driver's
+// text blocks and tool calls go to orch's live view (orch/turnlive.ts) as text and labels.
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,22 +20,48 @@ import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { loadModeCard } from '../core/modes.js';
-import type { LeadEngine } from '../harness/driver.js';
+import type { DriverEvent, LeadEngine } from '../harness/driver.js';
+import { toolLabel } from '../harness/claude.js';
 import { agentSessionSystemAppend, leadOwnerSystemAppend, liveTail, withLiveTail } from '../harness/prompt.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { claudeDriver } from '../harness/claude-driver.js';
 import { fixtureDriver } from '../harness/fixture.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { runAgentTurn } from '../harness/session.js';
-import type { OwnerTurnPort } from '../orch/ports.js';
+import type { OwnerTurnInput, OwnerTurnPort } from '../orch/ports.js';
+import type { LiveEvent, TurnLive } from '../orch/turnlive.js';
+
+/**
+ * A driver event as the owner's live view shows it (D-434): a text block, or a tool call by its label (else the file
+ * it edits after its name, else its name). Deltas (the warm process's) and the session's bookkeeping are not shown.
+ */
+export function liveEventOf(e: DriverEvent): Exclude<LiveEvent, { kind: 'done' }> | null {
+  if (e.kind === 'text') return { kind: 'text', text: e.text };
+  if (e.kind !== 'tool_call') return null;
+  const path = e.paths?.[0];
+  return { kind: 'tool', label: e.label ?? toolLabel(e.name, path === undefined ? undefined : { file_path: path }) ?? e.name };
+}
+
+/** The driver's onEvent for a turn with a live view; undefined without one. */
+function liveSink(i: OwnerTurnInput): ((e: DriverEvent) => void) | undefined {
+  const sink = i.onEvent;
+  if (sink === undefined) return undefined;
+  return (e) => {
+    const l = liveEventOf(e);
+    if (l !== null) sink(l);
+  };
+}
 
 /** `worktreesDir`: the agents' worktrees (`<data dir>/worktrees`); the Lead's is kept between turns. */
 export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: string; mirrorsDir: string; worktreesDir: string;
   knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger; replied?: OwnerTurnPort['replied'];
   /** The process's halt watcher: no fallback run starts after a halt killed a resumed turn (harness/session.ts). */
-  halted?: () => boolean; }): OwnerTurnPort {
+  halted?: () => boolean;
+  /** The running turns' live views and Stop, shared with the cockpit (orch/turnlive.ts, D-434). */
+  live?: TurnLive; }): OwnerTurnPort {
   return {
     loadMode: (id) => loadModeCard(id, o.systemDir),
+    ...(o.live ? { live: o.live } : {}),
     async turn(i) {
       if (o.engine.kind === 'fixture' && o.engine.turnReply !== undefined) { // the replay harness (D-279)
         const r = o.engine.turnReply;
@@ -43,7 +71,8 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         const s = await fixtureDriver({ kind: 'fixture', agentRunScript: () => reply }).open({ start: { kind: 'once' },
           sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: o.knowledgeDir, mode: 'quick', systemAppend: '',
           who: { agentId: i.agentId, purpose: 'turn' } });
-        const t = await s.turn(i.message, {});
+        const onEvent = liveSink(i);
+        const t = await s.turn(i.message, { signal: i.signal, ...(onEvent ? { onEvent } : {}) });
         if (!t.ok) throw new Error('fixture turn failed');
         return { text: t.text, ...(t.touched ? { touched: t.touched } : {}) };
       }
@@ -74,8 +103,10 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         systemAppend = leadOwnerSystemAppend({ agentId: i.agentId, charter, branch: repo.branch, leadBranch: repo.leadBranch, pack });
       }
       const tail = liveTail({ id: i.mode.id, body: i.mode.prompt }, i.directives);
+      const onEvent = liveSink(i);
       const t = await runAgentTurn(claudeDriver(engine), { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
         idleMs: SESSION_IDLE_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
+        ...(i.signal ? { signal: i.signal } : {}), ...(onEvent ? { onEvent } : {}),
         systemAppend, systemAppendFile: join(o.dataDir, 'packs', `${i.threadId}.md`),
         prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
           fresh: withLiveTail(tail, chatPrompt({ parts: i.parts, history: i.history, message: i.message, redo: i.redo }), i.freshRecall ?? i.recalled) } })

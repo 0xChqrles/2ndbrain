@@ -14,7 +14,8 @@
 //
 // A condition opens one `alerts` row (one open row per key) and one notification through the notifier (kind
 // `system`): alerts 3 and 4 are system-critical (an interrupt, held by nothing; D-322), 1 and 2 go
-// to the daily brief. The row resolves when the condition clears; a later recurrence opens a new row and notifies
+// to the daily brief, or, while the brief is off (brief_time "off"), are a decision: now or at the next decision
+// window (D-432). The row resolves when the condition clears; a later recurrence opens a new row and notifies
 // again. Event-like conditions (a dead-lettered job) open and resolve at once: they are told once.
 
 import { CONNECTOR_HEARTBEAT_MS } from '../conn/main.js';
@@ -150,12 +151,19 @@ export interface MonitorResult {
   resolved: string[];
 }
 
+/** brief_time "off": no daily brief is ever built (orch/brief.ts briefTimeOf), so brief-tier rows are never handed over. */
+async function briefIsOff(sql: Sql): Promise<boolean> {
+  const [r] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'brief_time'`;
+  return r?.value === 'off';
+}
+
 /** Opens alerts for new conditions (and notifies), refreshes the open ones, resolves the cleared ones. */
 export async function applyAlerts(sql: Sql, deps: NotifierDeps, conditions: readonly AlertCondition[], now: Date): Promise<MonitorResult> {
   const opened: string[] = [];
   const keys = conditions.map((c) => c.key);
   const resolved = (await sql<{ key: string }[]>`
     UPDATE alerts SET resolved_at = ${now} WHERE resolved_at IS NULL AND NOT (key = ANY(${keys}::text[])) RETURNING key`).map((r) => r.key);
+  let briefOff: boolean | undefined;
   for (const c of conditions) {
     const [row] = await sql<{ id: string; inserted: boolean }[]>`
       INSERT INTO alerts (alert, key, what, opened_at, last_seen_at, resolved_at)
@@ -164,7 +172,10 @@ export async function applyAlerts(sql: Sql, deps: NotifierDeps, conditions: read
       RETURNING id, (xmax = 0) AS inserted`;
     if (!row?.inserted) continue;
     const critical = c.alert === 3 || c.alert === 4;
-    const n = await notify(deps, { kind: 'system', tier: critical ? 'interrupt' : 'brief', systemCritical: critical,
+    // Alerts 1 and 2 wait for the daily brief; with the brief off (brief_time "off", D-371) they would never be told,
+    // so they go out as a decision instead (D-432).
+    const tier = critical ? 'interrupt' : (briefOff ??= await briefIsOff(sql)) ? 'decide' : 'brief';
+    const n = await notify(deps, { kind: 'system', tier, systemCritical: critical,
       dedupKey: `alert:${row.id}`,
       body: { what: `Alert ${c.alert}: ${c.what}`, ...(c.why ? { why: c.why } : {}), ...(c.recommend ? { recommend: c.recommend } : {}) } });
     if (n) await sql`UPDATE alerts SET notification_id = ${n.id} WHERE id = ${row.id}`;

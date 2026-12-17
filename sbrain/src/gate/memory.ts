@@ -11,6 +11,7 @@
 
 import type postgres from 'postgres';
 import { filePath } from '../core/attachments.js';
+import { compactShown } from '../core/evidence.js';
 import type { Db } from '../core/db.js';
 
 export interface MemoryHit {
@@ -84,6 +85,17 @@ export interface MemoryFile {
   commit: string;
   changed_at: string;
   text: string;
+  /** memory_get's default form (D-436): the citation ids left out of `text`; absent when the lists are whole. */
+  evidence_hidden?: number;
+}
+
+/**
+ * memory_get's default form of a file (D-436): each citation list of more than SHORT_LIST ids as its first id and the
+ * count of the others, so a section of megabytes of ids reads as its statements; `full_evidence` skips it.
+ */
+export function shownFile(f: MemoryFile): MemoryFile {
+  const c = compactShown(f.text);
+  return c.hidden === 0 ? f : { ...f, text: c.text, evidence_hidden: c.hidden };
 }
 
 /** Items of the session's own project rank this much higher (§8.7) [ASSUMPTION: a tuning default]. */

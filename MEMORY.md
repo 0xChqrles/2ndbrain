@@ -429,7 +429,22 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads
-  keep the complete references. Previously frozen packs retain their original bytes.
+  keep the complete references. Previously frozen packs retain their original bytes. *Amended by D-436:* memory_get
+  on a file gives a list of more than 5 ids in the same form by default (`evidence_hidden` counts the ids left out) and
+  every id with `full_evidence: true`.
+- **Long citation lists in the curator's worktree (D-436).** Before a session that edits the worktree (the nightly run,
+  sleep, synthesis, a retrospective; the absorb pass reads it), code writes each list of more than 5 ids as its first id
+  and a reference, `<uuid> (+412 #k7f3a9c01)` (the key: a prefix of the list's SHA-256), and commits that view on the
+  branch; the map stays in orch's memory. After the session, before anything parses evidence (sleep reports, profiles,
+  pairs, the retrospective, the numstat and rewrite check), every list comes back and the branch returns to the base: a
+  line left as it was, moved or copied comes back byte for byte, a reference elsewhere becomes its list, two on a line
+  their union in order, ids added after one stay; a mangled or unknown key is resolved by the id before it when that
+  names one list, else that id stays and a dated line under "To check" says where the list is. Nothing that cannot be
+  undone losslessly is silent: words inside a list, a reference outside one or a list dropped behind its first id are
+  reported too (the last restored when nothing else explains that id), a reference wrapped onto its own line joins its
+  citation, a pack's `(+n in file)` copied into a file is repaired, and a reference in a report's text written after the
+  expansion (a sleep entry, a retrospective finding) is expanded before the commit. Lossless: on the owner's memory
+  expand(compact) is byte-identical for every file [R:D-436 measure].
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
   `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The
@@ -544,7 +559,9 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   current), a message like an event (0.9, decayed). The repository is real memory once the instance ingests a real
   source: a synthetic session then sees no file hit [ASSUMPTION]. `memory_get` reads a message id, a `path#section`, or
   a bare path (the whole file as indexed). `messages` lost its 100,000-character check and its search vector covers
-  the whole text (it stopped at 20,000), which D-319 missed.
+  the whole text (it stopped at 20,000), which D-319 missed. *Amended by D-436 (migration 0053):* a section's vector is
+  `knowledge_tsv(text)`, the text without its UUIDs through `text_tsv` (the longest prefix that fits), so a section of
+  megabytes of citations is indexed; a section the database still refuses is left out and reported, never the others.
 - **Recall (step 4b, D-341):** orch runs `memory_search` itself on every owner message (and once on an inbound
   session's item) with the session's scope, and gives the hits the conversation has not seen yet (not in the thread's
   frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a

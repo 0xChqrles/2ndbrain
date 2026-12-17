@@ -69,13 +69,15 @@ export function localTime(at: Date, timeZone: string): string {
   return `${p['weekday']} ${p['year']}-${p['month']}-${p['day']} ${p['hour']}:${p['minute']} ${timeZone}`;
 }
 
-interface Tree {
+export interface Tree {
   commit: string | null;
   /** Every file at HEAD that is memory (no dot directory), sorted. */
   paths: string[];
   files: Map<string, string>;
   /** The scope's notes added after its watermark (all of them without one). */
   pastWatermark: Set<string>;
+  /** `.sbrain/watermarks.json` at HEAD, for another scope's (notesPastWatermark). */
+  watermarks?: string | undefined;
 }
 
 /** A note of the scope (`''`: the root; `projects/<slug>/`: a project), its date in group 1. */
@@ -90,7 +92,7 @@ const list = (b: Buffer | null): string[] => (b === null ? [] : b.toString('utf8
  * knowledge/ at HEAD: every file's text, and the scope's notes past the curator's watermark (`''`: the root, watermark
  * `root`; `projects/<slug>/`: the project's, watermark `projects/<slug>`).
  */
-async function readTree(dir: string | null | undefined, scope = ''): Promise<Tree> {
+export async function readTree(dir: string | null | undefined, scope = ''): Promise<Tree> {
   const empty: Tree = { commit: null, paths: [], files: new Map(), pastWatermark: new Set() };
   if (!dir) return empty;
   const head = (await git(dir, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']))?.toString('utf8').trim() ?? '';
@@ -98,16 +100,24 @@ async function readTree(dir: string | null | undefined, scope = ''): Promise<Tre
   const all = list(await git(dir, ['ls-tree', '-r', '-z', '--name-only', head]));
   const paths = all.filter(indexable).sort();
   const files = await readBlobs(dir, head, [...paths, '.sbrain/watermarks.json']);
-  const wm = watermark(files.get('.sbrain/watermarks.json'), scope === '' ? 'root' : scope.replace(/\/$/, ''));
+  const watermarks = files.get('.sbrain/watermarks.json');
   files.delete('.sbrain/watermarks.json');
+  const tree: Tree = { commit: head, paths, files, pastWatermark: new Set(), watermarks };
+  tree.pastWatermark = await notesPastWatermark(dir, tree, scope);
+  return tree;
+}
+
+/** The notes of `scope` in `tree` added after that scope's watermark (all of them without one). */
+export async function notesPastWatermark(dir: string, tree: Tree, scope: string): Promise<Set<string>> {
+  const wm = watermark(tree.watermarks, scope === '' ? 'root' : scope.replace(/\/$/, ''));
   const re = noteRe(scope);
-  const notes = paths.filter((p) => re.test(p));
+  const notes = tree.paths.filter((p) => re.test(p));
   let merged = new Set<string>();
   if (wm !== null) {
     const at = await git(dir, ['ls-tree', '-r', '-z', '--name-only', wm, '--', `${scope}notes/`]);
     merged = new Set(list(at)); // a watermark git no longer knows: every note is past it
   }
-  return { commit: head, paths, files, pastWatermark: new Set(notes.filter((p) => !merged.has(p))) };
+  return new Set(notes.filter((p) => !merged.has(p)));
 }
 
 /** The watermark commit of `key` in watermarks.json, or null (missing, malformed). */
@@ -128,16 +138,16 @@ function firstLine(text: string): string {
   return (lines[at] ?? '').trim();
 }
 
-const block = (tag: string, attrs: string, body: string): string => `<${tag}${attrs}>\n${body.replace(/\s+$/, '')}\n</${tag}>`;
+export const block = (tag: string, attrs: string, body: string): string => `<${tag}${attrs}>\n${body.replace(/\s+$/, '')}\n</${tag}>`;
 
 
-interface Builder {
+export interface Builder {
   parts: string[];
   items: string[];
 }
 
 /** Whole files, when they exist at HEAD. */
-function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'): void {
+export function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'): void {
   for (const path of paths) {
     const text = tree.files.get(path);
     if (text === undefined) continue;
@@ -151,7 +161,7 @@ function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'
  * Open commitments (all; with `projectId`, one project's, none for null) and, for the main agent, the inbound items a
  * halt stopped.
  */
-async function addStandingState(b: Builder, deps: PackDeps, projectId: string | null | undefined): Promise<void> {
+export async function addStandingState(b: Builder, deps: PackDeps, projectId: string | null | undefined): Promise<void> {
   const { sql } = deps;
   const commitments = await sql<{ id: string; side: string; text: string; due_at: Date | null; status: string; counterparty: string | null }[]>`
     SELECT c.id::text, c.side, c.text, c.due_at, c.status, coalesce(p.name, c.counterparty_text) AS counterparty
@@ -179,14 +189,19 @@ async function addStandingState(b: Builder, deps: PackDeps, projectId: string | 
   b.parts.push(block('standing_state', '', lines.join('\n')));
 }
 
-/** The scope's notes past the watermark, plus today's and yesterday's (owner-local), oldest first. */
-function addNotes(b: Builder, deps: PackDeps, tree: Tree, scope: string): void {
+/**
+ * The scope's notes past the watermark, plus today's and yesterday's (owner-local), oldest first. `past`: the scope's
+ * notes past its watermark when `tree` was read for another scope; `keep`: only the notes it accepts.
+ */
+export function addNotes(b: Builder, deps: PackDeps, tree: Tree, scope: string,
+  o: { past?: ReadonlySet<string>; keep?: (path: string, text: string) => boolean } = {}): void {
   const re = noteRe(scope);
   const today = localDate(deps.now, deps.timeZone);
   const yesterday = shiftDay(localDate(deps.now, deps.timeZone), -1);
   const notes = tree.paths.filter((p) => {
     const d = re.exec(p)?.[1];
-    return d !== undefined && (d === today || d === yesterday || tree.pastWatermark.has(p));
+    return d !== undefined && (d === today || d === yesterday || (o.past ?? tree.pastWatermark).has(p))
+      && (o.keep === undefined || o.keep(p, tree.files.get(p) ?? ''));
   }).sort((x, y) => (re.exec(x)?.[1] ?? '').localeCompare(re.exec(y)?.[1] ?? '') || x.localeCompare(y));
   addFiles(b, tree, notes, 'note');
 }
@@ -202,7 +217,7 @@ const turnsText = (turns: readonly { author: 'owner' | 'agent'; text: string }[]
   turns.map((m) => `${m.author === 'owner' ? 'OWNER' : you}: ${m.text}`).join('\n\n');
 
 /** The agent's other threads whose note is not committed: open ones, those closed since yesterday, the last one closed (P4). */
-async function addOtherThreads(b: Builder, deps: PackDeps, tree: Tree, agentId: string, threadId: string | null | undefined): Promise<void> {
+export async function addOtherThreads(b: Builder, deps: PackDeps, tree: Tree, agentId: string, threadId: string | null | undefined): Promise<void> {
   const { sql } = deps;
   const yesterday = shiftDay(localDate(deps.now, deps.timeZone), -1);
   const noted = new Set(tree.paths.flatMap((p) => THREAD_NOTE_RE.exec(p)?.[1] ?? []));
@@ -227,7 +242,7 @@ async function addOtherThreads(b: Builder, deps: PackDeps, tree: Tree, agentId: 
 }
 
 /** The file tree (under `prefix`), each file with its first line. */
-function addTree(b: Builder, tree: Tree, prefix = ''): void {
+export function addTree(b: Builder, tree: Tree, prefix = ''): void {
   const paths = tree.paths.filter((p) => p.startsWith(prefix) && !JOURNAL.test(p) && !p.startsWith('archive/'));
   if (paths.length === 0) return;
   b.parts.push(block('tree', '', paths.map((p) => {

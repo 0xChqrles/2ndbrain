@@ -363,6 +363,26 @@ rebuild comparison does), and its transaction always rolls back, so no thread, r
 order, and the open or settled entries about it, from `gate/state.ts` (MEMORY §8.6). It shares the turn's record of what
 was seen, so nothing is repeated.
 
+*As built (D-437):* the **project context**, for any session that starts on one project (a Claude Code session the
+owner opens from the Claude app, a quick answer about the project): `orch/context.ts` `buildProjectContext`, printed
+by `sbrain context <project> [--out <file>] [--json]`. Code only, read-only, built on each call (nothing cached, so a
+forget changes the next build); it reuses the pack's readers (`orch/pack.ts`), recall's renderers (`orch/recall.ts`) and
+`compactEvidence`. In order: `USER.md`'s Essentials and `MEMORY.md`'s `## Now`; the project's `PROJECT.md`, its other
+files outside `notes/` and its file tree; its repository read from the mirror's objects at the upstream commit (every
+Markdown file whole up to 256 KB of it, else the root's alone; every path up to 400 files, else the directories to depth
+3 with their counts and every Markdown path; the 20 latest commits); the people involved (profiles that name the
+project, that its files name, that bind a stakeholder, that wrote a message below); its open commitments; its decisions
+(the journal's decision entries, then its decision, question, risk, assumption and request claims); the 40 latest
+messages routed to it or naming it, whole; the dated view of it (`<situation>`, §8.6); its notes past the watermark plus
+today's and yesterday's, the root notes in that window that name it, and its Lead's conversations whose note is not
+committed. The same state gives the same bytes (no clock but the owner-local date). Under a halt the command prints
+nothing and exits 75. On the synthetic evaluation (`test/support/context-eval.ts`: facts spread over docs, commits,
+Slack messages, a decision, an open question and past sessions) all 15 questions have their facts in it. Delivery to
+a Claude Code session: a SessionStart hook's output is capped at 10,000 characters, a longer one replaced by a file path
+and a 2,000-character preview [R: code.claude.com/docs/en/hooks, read 2026-12-18], so the context, 60 to 100 KB on the
+owner's real projects [R: VPS mirror sizes, 2026-12-18], goes through `--out` into a file the session's configuration
+loads (a `CLAUDE.md` import) rather than a hook's stdout [UNVERIFIED: an import of that size in a Remote Control session].
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a

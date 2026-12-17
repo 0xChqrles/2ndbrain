@@ -486,6 +486,8 @@ interface Filter {
   keys?: readonly string[] | null;
   types?: readonly string[] | null;
   query?: string | null;
+  /** Events of this scope only. */
+  scope?: string | null;
   since?: Date | null;
   until?: Date | null;
   direction?: 'in' | 'out' | null;
@@ -530,6 +532,7 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
         ${and(f.types, (x) => sql`AND e.id IN (SELECT event_id FROM event_stages WHERE stage = 'normalize'
           AND result #>> '{conversation,type}' = ANY(${[...x]}::text[]))`)}
         ${and(f.query, (x) => sql`AND e.tsv @@ plainto_tsquery('simple', unaccent_imm(${x}))`)}
+        ${and(f.scope, (x) => sql`AND e.scope = ${x}`)}
         ${and(f.since, (x) => sql`AND e.occurred_at >= ${x}`)}
         ${and(f.until, (x) => sql`AND e.occurred_at <= ${x}`)}
         ${and(f.direction, (x) => sql`AND e.direction = ${x}`)}
@@ -621,6 +624,8 @@ export interface FindQuery {
   conversation?: string | undefined;
   /** Words that must all appear. */
   query?: string | undefined;
+  /** Only events of this scope (`main`, `project:<slug>`: routed to a project, D-326). */
+  scope?: string | undefined;
   /** From the start of a local date, or an instant. */
   since?: string | Date | undefined;
   /** Up to the end of a local date, or an instant. */
@@ -711,7 +716,8 @@ export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o:
     if (c.list.length) out.conversations = c.list;
     if (keys !== null && keys.length === 0) return none(`no conversation key or title matches "${q.conversation}"`);
   }
-  const rows = await selectMessages(sql, scope, { authors, sources, keys, types, query: q.query?.trim() || null, since, until,
+  const rows = await selectMessages(sql, scope, { authors, sources, keys, types, query: q.query?.trim() || null,
+    scope: q.scope ?? null, since, until,
     direction: q.direction === 'in' || q.direction === 'out' ? q.direction : null, order: 'desc', limit: limit + 1, offset });
   const messages = await decorate(sql, scope, rows.slice(0, limit), o.dataDir ?? null);
   return { ...out, messages, next_offset: rows.length > limit ? offset + limit : null,

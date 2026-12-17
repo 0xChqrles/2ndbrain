@@ -137,7 +137,10 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
   await reconcileStuck(deps.sql, deps.gate);
   await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
   await missionSweep(deps); // missions whose job ended without ending them: failed and reported, or unreviewed (D-282)
-  if (deps.knowledgeDir) await reindex(deps.sql, deps.knowledgeDir); // the agents' commits, searchable (D-336)
+  if (deps.knowledgeDir) {
+    const ix = await reindex(deps.sql, deps.knowledgeDir); // the agents' commits, searchable (D-336)
+    if (ix.skipped) deps.log?.warn('knowledge index left sections out (D-436)', { count: ix.skipped.length, sections: ix.skipped.slice(0, 20).join('; ') });
+  }
 }
 
 export interface StartOrchOptions extends OrchDeps {

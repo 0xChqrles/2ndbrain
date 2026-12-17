@@ -235,7 +235,7 @@ describe.skipIf(!TEST_DB_URL)('the knowledge curator (live database, real reposi
     expect(await toCheckAtHead(dir)).toEqual([expect.stringMatching(/^2026-12-02: the curator's merge of the notes since [0-9a-f]{12} conflicted twice/)]);
     expect(git(dir, 'status', '--porcelain')).toBe('');
     expect(existsSync(join(dataDir, 'curator', 'root'))).toBe(false);
-  });
+  }, 20_000); // two sessions and three merges: about 4.5 s locally, past the 5 s default at times
 
   it('a project root runs apart from the root, on its own watermark', async () => {
     await addNote('projects/acme/notes/2026-11-30/mission-m.md', '# Mission\n\n- The API moved to v2.\n');
@@ -312,5 +312,44 @@ describe.skipIf(!TEST_DB_URL)('the knowledge curator (live database, real reposi
     expect(runsOf.at(-1)?.manifest).toMatchObject({ inbox: 1, owner_edits: 2, rewritten: [] }); // a filed item is not a rewrite
     await db.sql`DELETE FROM jobs`;
     expect(await curatorTick(deps)).toEqual([]);
+  });
+  it('shows the session long citation lists as references and commits them whole (D-436)', async () => {
+    const id = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+    const long = Array.from({ length: 9 }, (_, k) => id(100 + k));
+    const other = Array.from({ length: 7 }, (_, k) => id(200 + k));
+    const garden = `# Garden\n\n- The quinces ripen in October · evidence ${long.join(' ')}\n- The hedge is laurel · evidence ${other.join(' ')}\n`;
+    const orchard = `# Orchard\n\n- Twelve apple trees · evidence ${other.join(' ')} · state {"nature":"report","subject":"topics/orchard.md"}\n`;
+    writeFileSync(join(dir, 'topics', 'garden.md'), garden);
+    writeFileSync(join(dir, 'topics', 'orchard.md'), orchard);
+    await commitPaths(dir, ['topics/garden.md', 'topics/orchard.md'], 'garden and orchard');
+    await addNote('notes/2026-11-30/thread-q.md', '# Q\n\n- The quinces are for jam.\n');
+    const base = git(dir, 'rev-parse', 'HEAD');
+    script = async (i) => {
+      const cwd = i.cwd ?? '';
+      const seen = readFileSync(join(cwd, 'topics', 'garden.md'), 'utf8');
+      const ref = new RegExp(`The quinces ripen in October · evidence (${long[0]} \\(\\+8 #k[0-9a-f]{8}\\))\n`).exec(seen)?.[1];
+      expect(ref).toBeDefined();
+      expect(seen).not.toContain(long[1]);
+      expect(git(cwd, 'status', '--porcelain', '--', '.', ':!.sbrain')).toBe(''); // the view is committed: the session sees only its own edits
+      edit(i, 'topics/garden.md', 'The quinces ripen in October', 'The quinces ripen in October, for jam');
+      edit(i, 'topics/garden.md', '- The hedge is laurel', `- A pear tree was planted · evidence ${id(900)} (+30 #kffffffff)\n- The hedge is laurel`);
+      edit(i, 'MEMORY.md', '## Now\n', `## Now\n\n- Quince jam this autumn · evidence ${ref} ${id(901)}\n`);
+      return 'Garden and Now.';
+    };
+    expect(await curatorStage(deps, { root: 'root', date: '2026-12-01' })).toBe('merged');
+    const merged = git(dir, 'show', 'HEAD:topics/garden.md') + '\n'; // the helper trims
+    expect(merged).toContain(`- The quinces ripen in October, for jam · evidence ${long.join(' ')}\n`);
+    expect(merged).toContain(`- The hedge is laurel · evidence ${other.join(' ')}\n`);
+    expect(merged).toContain(`- A pear tree was planted · evidence ${id(900)}\n`); // an unknown reference keeps its first id
+    const memory = git(dir, 'show', 'HEAD:MEMORY.md') + '\n';
+    expect(memory).toContain(`- Quince jam this autumn · evidence ${[...long, id(901)].join(' ')}\n`);
+    expect(memory).toContain(`the curator's edit of topics/garden.md broke a citation list (kept its first id, ${id(900)}); the full list is in the`
+      + ` files at ${base.slice(0, 12)}. Check it.`);
+    expect(git(dir, 'show', 'HEAD:topics/orchard.md') + '\n').toBe(orchard); // untouched: byte for byte, not in the merge
+    expect(git(dir, 'diff', '--name-only', 'HEAD^1', 'HEAD').split('\n').sort()).toEqual(['.sbrain/watermarks.json', 'MEMORY.md', 'topics/garden.md']);
+    expect(git(dir, 'rev-list', '--count', 'HEAD^2', `^${base}`)).toBe('1'); // the view's commit never reaches history
+    expect(git(dir, 'log', '--format=%s', '-3')).not.toContain('evidence view');
+    const [run] = await curatorRuns(db.sql, 'root');
+    expect(run?.manifest).toMatchObject({ numstat: expect.arrayContaining([{ path: 'topics/garden.md', added: 2, deleted: 1 }]), rewritten: [] });
   });
 });

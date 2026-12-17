@@ -277,6 +277,8 @@ export interface ReindexResult {
   /** Paths re-read (changed, added or deleted since the indexed commit); every file on a full rebuild. */
   paths: number;
   full: boolean;
+  /** Sections the database refused (`path#section: error`), left out of the index (D-436); absent when none. */
+  skipped?: string[];
 }
 
 /**
@@ -299,6 +301,7 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
   const paths = listed.toString('utf8').split('\0').filter((p) => p !== '');
   const blobs = await readBlobs(dir, head, paths.filter(indexable));
   const rows = indexRows(blobs, head, time);
+  const skipped: string[] = [];
   let moved = false;
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('knowledge_index'))`;
@@ -309,16 +312,30 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
     }
     if (full) await tx`DELETE FROM knowledge_files`;
     else await tx`DELETE FROM knowledge_files WHERE path = ANY(${paths}::text[])`;
+    // One section the database refuses never keeps the others out (D-436): a batch that fails is inserted row by row,
+    // each under its own savepoint, and a refused section is left out and reported.
+    const insert = (db: Sql | typeof tx, batch: typeof rows) => db`INSERT INTO knowledge_files ${db(batch, 'path', 'section',
+      'heading', 'text', 'entity_id', 'scope', 'commit', 'changed_at')}`;
     for (let i = 0; i < rows.length; i += 500) {
-      await tx`INSERT INTO knowledge_files ${tx(rows.slice(i, i + 500), 'path', 'section', 'heading', 'text', 'entity_id', 'scope',
-        'commit', 'changed_at')}`;
+      const batch = rows.slice(i, i + 500);
+      try {
+        await tx.savepoint((sp) => insert(sp, batch));
+      } catch {
+        for (const row of batch) {
+          try {
+            await tx.savepoint((sp) => insert(sp, [row]));
+          } catch (e) {
+            skipped.push(`${row.path}#${row.section}: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+          }
+        }
+      }
     }
     await tx`INSERT INTO knowledge_index (id, head, at) VALUES (true, ${head}, now())
              ON CONFLICT (id) DO UPDATE SET head = EXCLUDED.head, at = EXCLUDED.at`;
   });
   // Another pass moved the index meanwhile (a commit job next to a note job, D-343): read again from where it is now, so
   // the last pass to finish leaves the index at the newest HEAD.
-  return moved ? reindex(sql, dir) : { head, paths: paths.length, full };
+  return moved ? reindex(sql, dir) : { head, paths: paths.length, full, ...(skipped.length > 0 ? { skipped } : {}) };
 }
 
 // ─────────────────────────────── "To check" (D-346) ───────────────────────────────

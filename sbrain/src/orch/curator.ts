@@ -19,7 +19,8 @@
 //                   once on the new HEAD; a second conflict leaves the watermark, the notes wait for the next night and
 //                   a line goes under "To check" (C3)
 //   long lists      before the session each citation list of more than 5 ids reads as a short reference, and every list
-//                   is whole again before anything parses evidence or commits (compactWorktree, expandWorktree, D-436)
+//                   is whole again before anything parses evidence or commits (compactWorktree, expandWorktree; a
+//                   reference a report took in its text, expandStrays; D-436)
 //   mergeWorktree   the merge, shared with the absorb pass (orch/absorb.ts, D-349), which names its own crash point
 //   inbox/          the owner's drop folder (D-357): the root's run files each item into the memory files and deletes it
 //                   (README.md stays, put back by code). The owner's own content (inbox items, the files the owner's
@@ -35,7 +36,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
-import { compactTree, expandTree, mayHoldRef, type LostRef, type Refs } from '../core/evidence.js';
+import { compactTree, expandStray, expandTree, holdsKey, mayHoldRef, type LostRef, type Refs } from '../core/evidence.js';
 import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { uuidOf } from '../gate/drafts.js';
@@ -443,13 +444,13 @@ async function worktreePaths(wt: string): Promise<string[]> {
  */
 export async function compactWorktree(wt: string, base: string): Promise<WorktreeView> {
   const files = textFiles(wt, await worktreePaths(wt), (t) => t.includes(' · evidence '));
-  const { files: compacted, refs } = compactTree(files);
+  const { files: compacted, refs, repaired } = compactTree(files);
   const view = new Map<string, string>();
   const original = new Map<string, string>();
   for (const [p, text] of compacted) {
     if (text === files.get(p)) continue;
     view.set(p, text);
-    original.set(p, files.get(p)!);
+    if (!repaired.has(p)) original.set(p, files.get(p)!); // a pack's form repaired in the view stays repaired
     writeFileSync(join(wt, p), text);
   }
   let committed = false;
@@ -475,14 +476,40 @@ export async function expandWorktree(wt: string, v: WorktreeView): Promise<LostR
   return lost;
 }
 
-/** The lines for "To check" of the references expandWorktree could not resolve, one per file and first id. */
+/**
+ * The last pass before the commit (D-436): a reference that reached a file after expandWorktree, through the text of a
+ * sleep entry or a retrospective finding that code wrote into journal/ or archive/, is expanded or removed.
+ */
+export async function expandStrays(wt: string, v: WorktreeView): Promise<LostRef[]> {
+  const files = textFiles(wt, await worktreePaths(wt), holdsKey);
+  const { files: expanded, lost } = expandStray(files, v.refs);
+  for (const [p, text] of expanded) if (text !== files.get(p)) writeFileSync(join(wt, p), text);
+  return lost;
+}
+
+const LOST_WHAT: Record<LostRef['kind'], (first: string) => string> = {
+  broken: (f) => `broke a citation list${f ? ` (kept its first id, ${f})` : ''}`,
+  words: (f) => `put words inside a citation list${f ? ` (the one starting ${f})` : ''}, which were removed`,
+  outside: (f) => `put a citation reference outside a citation list (the list starting ${f}, written out where it stood)`,
+  dropped: (f) => `dropped a citation list from a statement that kept its first id, ${f}, which other lists hold too`,
+};
+
+/** The lines for "To check" of what expandWorktree could not undo losslessly, one per file, kind and first id. */
 export function lostLines(lost: readonly LostRef[], date: string, base: string): string[] {
-  const seen = new Set(lost.map((l) => `${l.path}\0${l.first ?? ''}`));
+  const seen = new Set(lost.map((l) => `${l.path}\0${l.kind}\0${l.first ?? ''}`));
   return [...seen].sort().map((k) => {
-    const [path = '', first = ''] = k.split('\0');
-    return `- ${date}: the curator's edit of ${path} broke a citation list${first ? ` (kept its first id, ${first})` : ''}; the`
+    const [path = '', kind = 'broken', first = ''] = k.split('\0');
+    return `- ${date}: the curator's edit of ${path} ${LOST_WHAT[kind as LostRef['kind']](first)}; the`
       + ` full list is in the files at ${base.slice(0, 12)}. Check it.`;
   });
+}
+
+/** Lines under "To check" in the root's index of a worktree. */
+function addToCheck(wt: string, root: string, lines: readonly string[]): void {
+  if (lines.length === 0) return;
+  const index = join(wt, indexOf(root));
+  mkdirSync(dirname(index), { recursive: true });
+  writeFileSync(index, withToCheck(existsSync(index) ? readFileSync(index, 'utf8') : '', lines));
 }
 
 /** Commits whatever is pending in the main checkout (edits made through the shell, N2). Inside the commit lock. */
@@ -613,11 +640,12 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: s
       await prepareReview(sql, c.wt, c.review);
     }
     let text: string;
+    let view: WorktreeView | null = null;
     if (neon && people) {
       text = (await neonReview(c.wt, people, neon, auth)).text;
     } else {
       if (!port) throw new PermanentJobError('no agent runner in this process');
-      const view = await compactWorktree(c.wt, c.base);
+      view = await compactWorktree(c.wt, c.base);
       const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
         idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
         ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
@@ -626,16 +654,13 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: s
       if (r.usage) auth.onUsage?.(r.usage);
       text = r.text;
       // The full lists back before the reports, the profiles and the measures read the files.
-      const lost = lostLines(await expandWorktree(c.wt, view), c.date, c.base);
-      if (lost.length > 0) {
-        const index = join(c.wt, indexOf(c.root));
-        mkdirSync(dirname(index), { recursive: true });
-        writeFileSync(index, withToCheck(existsSync(index) ? readFileSync(index, 'utf8') : '', lost));
-      }
+      addToCheck(c.wt, c.root, lostLines(await expandWorktree(c.wt, view), c.date, c.base));
     }
     fileSleep(c.wt, c.sleep);
     if (c.review) await finishReview(sql, c.wt, c.review);
     if (people) await finishSynthesis(sql, c.wt, c.observations, people);
+    // A reference the session put in a report's text is never committed (D-436).
+    if (view) addToCheck(c.wt, c.root, lostLines(await expandStrays(c.wt, view), c.date, c.base));
     const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
       ...(c.review ? { message: 'Retrospective · ' + c.review.period } : c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
         + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });

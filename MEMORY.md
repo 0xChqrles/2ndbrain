@@ -439,8 +439,12 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   pairs, the retrospective, the numstat and rewrite check), every list comes back and the branch returns to the base: a
   line left as it was, moved or copied comes back byte for byte, a reference elsewhere becomes its list, two on a line
   their union in order, ids added after one stay; a mangled or unknown key is resolved by the id before it when that
-  names one list, else that id stays and a dated line under "To check" says where the list is. Lossless: on the owner's
-  memory expand(compact) is byte-identical for every file [R:D-436 measure].
+  names one list, else that id stays and a dated line under "To check" says where the list is. Nothing that cannot be
+  undone losslessly is silent: words inside a list, a reference outside one or a list dropped behind its first id are
+  reported too (the last restored when nothing else explains that id), a reference wrapped onto its own line joins its
+  citation, a pack's `(+n in file)` copied into a file is repaired, and a reference in a report's text written after the
+  expansion (a sleep entry, a retrospective finding) is expanded before the commit. Lossless: on the owner's memory
+  expand(compact) is byte-identical for every file [R:D-436 measure].
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
   `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The

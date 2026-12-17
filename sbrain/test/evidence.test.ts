@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { compactShown, compactTree, expandTree, SHORT_LIST } from '../src/core/evidence.js';
+import { compactShown, compactTree, expandStray, expandTree, SHORT_LIST } from '../src/core/evidence.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { createMcpServer } from '../src/gate/mcp.js';
@@ -107,7 +107,7 @@ describe('compactTree / expandTree (pure)', () => {
       `- unknown · evidence ${uid(777)} · state {}`,
       '- nothing before',
     ]);
-    expect(r.lost).toEqual([{ path: 'topics/a.md', first: uid(777) }, { path: 'topics/a.md', first: null }]);
+    expect(r.lost).toEqual([{ path: 'topics/a.md', first: uid(777), kind: 'broken' }, { path: 'topics/a.md', first: null, kind: 'broken' }]);
   });
 
   it('a list of the same first id and another length is not taken for it', () => {
@@ -153,6 +153,132 @@ describe('compactTree / expandTree (pure)', () => {
     expect(shown.text).toContain(`- fact one · evidence ${l1[0]} (+8 in file)\n`);
     expect(shown.text).toContain(`- short · evidence ${ids(300, SHORT_LIST).join(' ')}\n`);
     expect(compactShown('# none\n')).toEqual({ text: '# none\n', hidden: 0 });
+  });
+});
+
+describe('what a session may do to a reference, and what comes back (pure)', () => {
+  // A and A2 share their first id and their length, as 36 lists of the owner's memory do: only the key tells them apart.
+  const A = ids(100, 10);
+  const A2 = [A[0]!, ...ids(400, 9)];
+  const B = ids(200, 8);
+  const base = new Map([
+    ['people/bob.md', `# Bob\r\n- likes tea · evidence ${A.join(' ')}\r\n- other · evidence ${B.join(' ')}\r\n`],
+    ['topics/x.md', `# X\n\n- fact a · evidence ${A.join(' ')}\n- fact b · evidence ${B.join(' ')}\n- twin · evidence ${A2.join(' ')}\n`],
+  ]);
+  const c = compactTree(base);
+  const refA = /fact a · evidence (\S+ \(\+9 #k[0-9a-f]+\))/.exec(c.files.get('topics/x.md') ?? '')?.[1] ?? '';
+  const refB = /fact b · evidence (\S+ \(\+7 #k[0-9a-f]+\))/.exec(c.files.get('topics/x.md') ?? '')?.[1] ?? '';
+  const keyA = refA.slice(refA.indexOf('#') + 1, -1);
+  const edit = (path: string, from: string | RegExp, to: string) => {
+    const edited = new Map(c.files);
+    edited.set(path, (c.files.get(path) ?? '').replace(from, to));
+    return expandTree(edited, c.refs, c.files, base);
+  };
+  const line = (r: { files: Map<string, string> }, path: string, start: string): string | undefined =>
+    r.files.get(path)?.split('\n').find((l) => l.startsWith(start));
+
+  it('the setup: two lists of the same first id and length, each with its own key', () => {
+    const twin = new RegExp(`- twin · evidence ${A[0]} \\(\\+9 #(k[0-9a-f]+)\\)`).exec(c.files.get('topics/x.md') ?? '')?.[1];
+    expect(keyA).toMatch(/^k[0-9a-f]{8}$/);
+    expect(refB).not.toBe('');
+    expect(twin).toMatch(/^k[0-9a-f]{8}$/);
+    expect(twin).not.toBe(keyA);
+  });
+
+  it('a CRLF file: the key is read, the list comes back and the line keeps its \\r', () => {
+    const r = edit('people/bob.md', 'likes tea', 'likes green tea');
+    expect(r.files.get('people/bob.md')).toBe(base.get('people/bob.md')!.replace('likes tea', 'likes green tea'));
+    expect(r.lost).toEqual([]);
+  });
+
+  it('punctuation after a reference: the key is still read; punctuation in a list goes silently', () => {
+    const r = edit('topics/x.md', `- fact a · evidence ${refA}`, `- fact a · evidence ${refA}, ${refB}.`);
+    expect(line(r, 'topics/x.md', '- fact a')).toBe(`- fact a · evidence ${[...A, ...B].join(' ')}`);
+    expect(r.lost).toEqual([]);
+    const lead = edit('topics/x.md', `- fact a · evidence ${refA}`, `- fact a · evidence ${A[0]}, (+9 #${keyA})`);
+    expect(line(lead, 'topics/x.md', '- fact a')).toBe(`- fact a · evidence ${A.join(' ')}`);
+    expect(lead.lost).toEqual([]);
+  });
+
+  it('words inside a list that held a reference are removed, the ids joined, and reported', () => {
+    const r = edit('topics/x.md', `- fact a · evidence ${refA}`, `- fact a · evidence ${refA} and ${refB}`);
+    expect(line(r, 'topics/x.md', '- fact a')).toBe(`- fact a · evidence ${[...A, ...B].join(' ')}`);
+    expect(r.lost).toEqual([{ path: 'topics/x.md', first: A[0], kind: 'words' }]);
+  });
+
+  it('a reference wrapped onto its own line goes back to the citation it continues', () => {
+    const whole = `- fact a · evidence ${A.join(' ')}`;
+    for (const [from, to] of [[` (+9 #${keyA})`, `\n  (+9 #${keyA})`], [` #${keyA})`, `\n  #${keyA})`],
+      [` · evidence ${A[0]}`, `\n  · evidence ${A[0]}`]] as const) {
+      const r = edit('topics/x.md', from, to);
+      expect(r.files.get('topics/x.md')).toBe(base.get('topics/x.md')!.replace(whole, whole));
+      expect(r.lost).toEqual([]);
+    }
+  });
+
+  it('a reference in prose is written out where it stands and reported; a stray key goes and is reported', () => {
+    const r = edit('topics/x.md', '# X', `# X\n\nSee ${refA} for more; and #kdeadbeef) here.`);
+    expect(r.files.get('topics/x.md')).toContain(`See ${A.join(' ')} for more; and  here.`);
+    expect(r.files.get('topics/x.md')).not.toMatch(/#k/);
+    expect(r.lost).toEqual([{ path: 'topics/x.md', first: A[0], kind: 'outside' }, { path: 'topics/x.md', first: null, kind: 'broken' }]);
+  });
+
+  it('a reference dropped behind its first id: the list back when nothing else explains that id, else reported', () => {
+    // B's first id is in B only: restored.
+    const r = edit('topics/x.md', `- fact b · evidence ${refB}`, `- fact b, reworded · evidence ${B[0]} ${uid(999)}`);
+    expect(line(r, 'topics/x.md', '- fact b')).toBe(`- fact b, reworded · evidence ${[...B, uid(999)].join(' ')}`);
+    expect(r.lost).toEqual([]);
+    // The same list cited twice in the file, one of them dropped: still found.
+    const twice = new Map([['t.md', `- one · evidence ${B.join(' ')}\n- two · evidence ${B.join(' ')}\n`]]);
+    const t = compactTree(twice);
+    const tv = new Map([['t.md', t.files.get('t.md')!.replace(/(- two · evidence \S+) \(\+7 #k[0-9a-f]+\)/, '$1')]]);
+    expect(tv.get('t.md')).toContain(`- two · evidence ${B[0]}\n`);
+    const tr = expandTree(tv, t.refs, t.files, twice);
+    expect(tr.files.get('t.md')).toBe(twice.get('t.md'));
+    expect(tr.lost).toEqual([]);
+    // A's first id also starts A2, whose reference is still there: the missing one is A.
+    const a = edit('topics/x.md', `- fact a · evidence ${refA}`, `- fact a · evidence ${A[0]}`);
+    expect(line(a, 'topics/x.md', '- fact a')).toBe(`- fact a · evidence ${A.join(' ')}`);
+    expect(a.lost).toEqual([]);
+    // Both dropped: which is which is not known, so both stay as they are, reported.
+    const both = new Map(c.files);
+    both.set('topics/x.md', (c.files.get('topics/x.md') ?? '').replace(/ \(\+9 #k[0-9a-f]+\)/g, ''));
+    const b2 = expandTree(both, c.refs, c.files, base);
+    expect(line(b2, 'topics/x.md', '- fact a')).toBe(`- fact a · evidence ${A[0]}`);
+    expect(line(b2, 'topics/x.md', '- twin')).toBe(`- twin · evidence ${A[0]}`);
+    expect(new Set(b2.lost.map((l) => `${l.kind} ${l.first}`))).toEqual(new Set([`dropped ${A[0]}`]));
+    // A citation that is a list of the tree as it is (a short one holding the same id) is not taken for a dropped one.
+    const short = new Map([['s.md', `- long · evidence ${B.join(' ')}\n- short · evidence ${B[0]} ${uid(3)}\n`]]);
+    const sv = compactTree(short);
+    const se = new Map([['s.md', sv.files.get('s.md')!.split('\n').slice(1).join('\n').replace('- short', '- short, reworded')]]);
+    const sr = expandTree(se, sv.refs, sv.files, short);
+    expect(sr.files.get('s.md')).toBe(`- short, reworded · evidence ${B[0]} ${uid(3)}\n`);
+    expect(sr.lost).toEqual([{ path: 's.md', first: B[0], kind: 'dropped' }]);
+    // The line deleted with its reference: nothing to report.
+    const gone = edit('topics/x.md', `- fact a · evidence ${refA}\n`, '');
+    expect(gone.files.get('topics/x.md')).not.toContain('fact a');
+    expect(gone.lost).toEqual([]);
+  });
+
+  it('a pack\'s "(+n in file)" in a file is repaired when its first id and count name one list, even in a file left alone', () => {
+    const files = new Map([['people/c.md', `# C\n- likes tea · evidence ${B.join(' ')}\n- copied · evidence ${B[0]} (+7 in file)\n`
+      + `- unclear · evidence ${A[0]} (+9 in file)\n`]]);
+    const v = compactTree(files);
+    expect(v.repaired).toEqual(new Set(['people/c.md']));
+    const original = new Map([...files].filter(([p]) => !v.repaired.has(p)));
+    const r = expandTree(v.files, v.refs, v.files, original);
+    expect(r.files.get('people/c.md')).toBe(`# C\n- likes tea · evidence ${B.join(' ')}\n- copied · evidence ${B.join(' ')}\n`
+      + `- unclear · evidence ${A[0]} (+9 in file)\n`); // A's first id and count name no list of this tree: left
+    expect(r.lost).toEqual([]);
+  });
+
+  it('a reference in a report\'s text, written after the expansion, is expanded or removed before the commit', () => {
+    const journal = new Map([['journal/2026/2026-12-10.md', `# 2026-12-10\n\n## summary through 2026-12-11\n- Bob confirmed`
+      + ` he likes tea · evidence ${refA} · evidence ${uid(5)}\n- A guess · evidence ${uid(6)} (+40 #kffffffff)\n- Plain · evidence ${uid(7)}\n`]]);
+    const r = expandStray(journal, c.refs);
+    expect(r.files.get('journal/2026/2026-12-10.md')).toBe(`# 2026-12-10\n\n## summary through 2026-12-11\n- Bob confirmed`
+      + ` he likes tea · evidence ${A.join(' ')} · evidence ${uid(5)}\n- A guess · evidence ${uid(6)}\n- Plain · evidence ${uid(7)}\n`);
+    expect(r.lost).toEqual([{ path: 'journal/2026/2026-12-10.md', first: uid(6), kind: 'broken' }]);
   });
 });
 

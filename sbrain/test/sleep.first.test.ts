@@ -64,6 +64,8 @@ describe.skipIf(!TEST_DB_URL)('the first sleep and the nightly root job (D-433)'
   /** A session that files every day it is given (a summary citing the day's first record), and any review. */
   const filed: string[] = [];
   const prompts: string[] = [];
+  /** The summary's text for a day; by default `Day <d>.` */
+  let summary = (_cwd: string, d: string): string => `Day ${d}.`;
   const session = {
     missionWorkspace: async () => { throw new Error('unexpected mission'); },
     run: async (i: AgentRunInput) => {
@@ -78,7 +80,7 @@ describe.skipIf(!TEST_DB_URL)('the first sleep and the nightly root job (D-433)'
       for (const f of inputs) {
         const d = f.replace(/\.jsonl$/, '');
         const id = JSON.parse(readFileSync(join(cwd, '.sbrain/sleep', f), 'utf8').split('\n')[0]!).id as string;
-        writeFileSync(join(cwd, `.sleep-${d}.json`), JSON.stringify([{ kind: 'summary', text: `Day ${d}.`, through: null, evidence: [id] }]));
+        writeFileSync(join(cwd, `.sleep-${d}.json`), JSON.stringify([{ kind: 'summary', text: summary(cwd, d), through: null, evidence: [id] }]));
         filed.push(d);
       }
       return { text: 'Filed.', engineSessionId: null };
@@ -86,6 +88,7 @@ describe.skipIf(!TEST_DB_URL)('the first sleep and the nightly root job (D-433)'
   };
 
   beforeEach(async () => {
+    summary = (_cwd, d) => `Day ${d}.`;
     filed.length = 0;
     prompts.length = 0;
     root = mkdtempSync(join(tmpdir(), 'sbrain-sleep-first-'));
@@ -135,6 +138,29 @@ describe.skipIf(!TEST_DB_URL)('the first sleep and the nightly root job (D-433)'
       { job_key: 'curator:root:2026-12-08', status: 'failed' }, { job_key: 'curator:root:2026-12-11', status: 'done' }]);
     // Once a journal exists, the merge's date no longer matters: the next night reads from the last journal day.
     expect(await pendingSleep(db.sql, dir, 'HEAD', '2026-12-12', zone)).toEqual([]);
+  });
+
+  it('a citation reference copied into a sleep entry\'s text is committed whole, never as a reference (D-436)', async () => {
+    const long = Array.from({ length: 9 }, (_, k) => `00000000-0000-4000-8000-${(100 + k).toString(16).padStart(12, '0')}`);
+    mkdirSync(join(dir, 'topics'), { recursive: true });
+    writeFileSync(join(dir, 'topics/tea.md'), `# Bob\n\n- Likes tea · evidence ${long.join(' ')}\n`);
+    git(dir, ['add', 'topics']);
+    git(dir, ['commit', '-q', '-m', 'bob'], '2026-12-06T08:00:00Z');
+    rootMergedAt('2026-12-07T08:00:00Z');
+    await ingest('Lunch with Bob', '2026-12-07T11:00:00Z');
+    summary = (cwd) => {
+      const line = readFileSync(join(cwd, 'topics/tea.md'), 'utf8').split('\n').find((l) => l.startsWith('- Likes tea'))!;
+      expect(line).toMatch(/ \(\+8 #k[0-9a-f]{8}\)$/);
+      return `Bob confirmed he likes tea ${line.slice(line.indexOf(' · evidence '))}`;
+    };
+    now = new Date('2026-12-08T02:40:00Z');
+    expect(await curatorTick(deps)).toEqual(['root']);
+    const { curator } = pipelineHandlers(deps);
+    expect(await drainJobs(db.sql, { handlers: { curator: curator! } })).toBe(1);
+    const journal = git(dir, ['show', 'HEAD:journal/2026/2026-12-07.md']);
+    expect(journal).toMatch(new RegExp(`- Bob confirmed he likes tea · evidence ${long.join(' ')} · evidence [0-9a-f-]{36}$`, 'm'));
+    expect(journal).not.toMatch(/#k/);
+    expect(git(dir, ['show', 'HEAD:topics/tea.md'])).toBe(`# Bob\n\n- Likes tea · evidence ${long.join(' ')}`);
   });
 
   it('keeps the scheduled night without a root merge, or with one git no longer knows', async () => {

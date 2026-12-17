@@ -124,17 +124,34 @@ export function personSlug(name: string): string {
   return s === '' ? 'person' : s;
 }
 
-/**
- * The person's file, found by code and never by name (plan K2): the `people/*.md` whose first line is
- * `sbrain-entity: <id>`. Its path relative to the repository, or null.
- */
+/** One primary entity followed by any additional app identities, before the title. */
+export function profileIds(body: string): string[] {
+  const ids = new Set<string>();
+  for (const line of body.split('\n')) {
+    const id = /^sbrain-entity:\s*([0-9a-f-]{36})$/i.exec(line.trim())?.[1];
+    if (!id) break;
+    ids.add(id.toLowerCase());
+  }
+  return [...ids];
+}
+
+/** D-414. Former titles are recall cues only, never account bindings. */
+export function profileAliases(body: string) {
+  return [...body.matchAll(/^sbrain-alias: (.+)$/gm)].map((m) => m[1]!);
+}
+
+export function profileSpellings(title: string) {
+  const match = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
+  return match ? match.slice(1) : [title];
+}
+
 export function findPersonFile(dir: string, entityId: string): string | null {
   const people = join(dir, 'people');
   if (!existsSync(people)) return null;
-  const want = ENTITY_LINE(entityId.toLowerCase());
+
   for (const f of readdirSync(people).filter((n) => n.endsWith('.md')).sort()) {
-    const first = readFileSync(join(people, f), 'utf8').split('\n', 1)[0] ?? '';
-    if (first.trim().toLowerCase() === want) return `people/${f}`;
+    const body = readFileSync(join(people, f), 'utf8');
+    if (profileIds(body).includes(entityId.toLowerCase())) return `people/${f}`;
   }
   return null;
 }

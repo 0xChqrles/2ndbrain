@@ -15,7 +15,8 @@ import { createWebServer } from './server.js';
 export interface WebOptions {
   host: string;
   port: number;
-  /** The public https URL (`tailscale serve`), for the Telegram "Open" button and the VAPID subject. */
+  /** The public https URL (`sbrain cockpit expose`, D-413): the pairing link, the VAPID subject and the web server's
+   * same-origin check. */
   publicUrl?: string | null;
   /** Web push on (default true). */
   push?: boolean;
@@ -28,7 +29,7 @@ export interface WebOptions {
 /**
  * The web cockpit's config (D-200): on by default on loopback (127.0.0.1:8792), where only `tailscale serve` (or the
  * laptop) reaches it and every page needs a paired device. SBRAIN_WEB=off turns it off; SBRAIN_WEB_HOST /
- * SBRAIN_WEB_PORT move it; SBRAIN_COCKPIT_URL is the public https URL (the Telegram "Open" button, the VAPID
+ * SBRAIN_WEB_PORT move it; SBRAIN_COCKPIT_URL is the public https URL (the pairing link, the same-origin check, the VAPID
  * subject); SBRAIN_WEB_PUSH=off turns push off; SBRAIN_WEB_PUSH_SUBJECT overrides the VAPID subject.
  */
 export function webOptionsFromEnv(env: NodeJS.ProcessEnv): WebOptions | null {
@@ -54,12 +55,12 @@ export interface WebHandle {
 }
 
 export async function startWeb(o: WebOptions & { sql: Sql; gate: GateDeps; now: () => Date; dataDir: string; haltSentinel: string;
-  killAll?: () => number; log?: Logger }): Promise<WebHandle> {
+  killAll?: () => number; log?: Logger; knowledgeDir?: string | null }): Promise<WebHandle> {
   const keys = o.push === false ? null : loadOrCreateVapid(join(o.dataDir, 'web', 'vapid.json'));
   const subject = o.pushSubject ?? (o.publicUrl?.startsWith('https://') ? o.publicUrl : 'mailto:owner@sbrain.invalid');
   const push = keys ? createPushSender({ keys, subject, now: o.now, ...(o.fetch ? { fetch: o.fetch } : {}) }) : null;
   const server: Server = createWebServer({ sql: o.sql, gate: o.gate, now: o.now, haltSentinel: o.haltSentinel,
-    pushPublicKey: keys?.publicKey ?? null, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
+    pushPublicKey: keys?.publicKey ?? null, knowledgeDir: o.knowledgeDir ?? null, dataDir: o.dataDir, publicUrl: o.publicUrl ?? null, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(o.port, o.host, () => {

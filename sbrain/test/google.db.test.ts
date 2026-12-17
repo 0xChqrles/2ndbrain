@@ -6,7 +6,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { syncCalendar } from '../src/conn/google/calendar-connector.js';
-import { importMailbox, runGmailConnector, syncHistory } from '../src/conn/google/gmail-connector.js';
+import { GoogleApiError as MailError } from '../src/conn/google/api.js';
+import { mailboxReader, importMailbox, runGmailConnector, syncHistory } from '../src/conn/google/gmail-connector.js';
 import { GoogleAuthExpiredError } from '../src/conn/google/oauth.js';
 import type { GoogleSource } from '../src/conn/google/account.js';
 import { createLogger } from '../src/core/log.js';
@@ -16,6 +17,8 @@ import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { addSource } from '../src/gate/sources.js';
 import { evaluateAlerts } from '../src/ops/alerts.js';
 import { agenda, localDay } from '../src/orch/calendar.js';
+import { replayRecords, extractionPages } from '../src/orch/rebuild-history.js';
+import { selectMail } from '../src/orch/rebuild-mail.js';
 import { normalizeStage, routeStage } from '../src/orch/stages.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
@@ -176,6 +179,42 @@ describe.skipIf(!TEST_DB_URL)('Gmail and Calendar through the pipeline (live dat
     expect(c.queries[c.queries.length - 1]!['updatedMin']).toBeDefined();
   });
 
+  it('filters only the offline memory view and preserves conversations, bookings and search originals', async () => {
+    const g = new FakeGmail();
+    const at = new Date('2026-12-01T09:00:00Z');
+    const examples = [
+      ['digest', 'Weekly highlights', 'CATEGORY_UPDATES'],
+      ['appointment', 'Votre rendez-vous du lundi', 'CATEGORY_UPDATES'],
+      ['verify', 'Code de vérification', 'INBOX'],
+      ['record', 'Booking confirmation', 'CATEGORY_UPDATES'],
+      ['pinned', 'Remember this', 'STARRED'],
+      ['human', 'Tuesday dinner?', 'INBOX'],
+      ['service', 'An update on your request', 'CATEGORY_UPDATES'],
+      ['answer', 'Re: An update on your request', 'SENT'],
+    ] as const;
+    for (const [id, subject, label] of examples) {
+      const sender = id === 'answer' ? OWNER : id === 'pinned' ? 'no-reply@example.org' : 'sender@example.org';
+      g.add(gmailMessage({ id, at, subject, labels: [label], from: sender, to: id === 'answer' ? 'sender@example.org' : OWNER,
+        threadId: id === 'answer' ? 'service' : id, text: 'Fixture ' + id }));
+    }
+    await importMailbox(db.sql, mail, g);
+    await route('perso-mail');
+    const rows = await replayRecords(db.sql, false);
+    const { records } = selectMail(rows, 'selective');
+    const selected = records.map((r) => r.text);
+    for (const [id] of examples) expect(selected.includes('Fixture ' + id)).toBe(!['digest', 'verify'].includes(id));
+    expect(selectMail(rows, 'correspondence').records.some((r) => r.text === 'Fixture record')).toBe(false);
+    expect(selectMail(rows, 'all').records).toBe(rows);
+    expect(rows.some((r) => r.text === 'Fixture digest')).toBe(true);
+    const pages = extractionPages(records, new Map(), '');
+    expect(JSON.stringify(pages.map((p) => p.input))).not.toContain('Fixture verify');
+    const foreign = { ...rows.find((r) => r.text === 'Fixture service')!, source: 'other-mail' };
+    const chat = { ...foreign, connector: 'telegram_user' };
+    const mixed = selectMail([...rows, foreign, chat], 'selective').records;
+    expect(mixed).not.toContain(foreign);
+    expect(mixed).toContain(chat);
+  });
+
   it('a dead sign-in stops the connector and raises alert 2 until a new login', async () => {
     const g = new FakeGmail();
     g.profile = async () => {
@@ -195,4 +234,16 @@ describe.skipIf(!TEST_DB_URL)('Gmail and Calendar through the pipeline (live dat
     await run;
     expect((await evaluateAlerts(db.sql, new Date())).some((a) => a.key === 'google-auth:perso-mail')).toBe(false);
   });
+});
+
+it('retries the refused mailbox read after a shared wait and surfaces permission failures', async () => {
+  const waits: number[] = [];
+  const read = mailboxReader(undefined, async (ms) => { waits.push(ms); });
+  let calls = 0;
+  expect(await read(async () => {
+    if (++calls === 1) throw new MailError(403, 'rateLimitExceeded', 'gmail');
+    return 'same message';
+  })).toBe('same message');
+  await expect(read(async () => { throw new MailError(403, 'insufficientPermissions', 'gmail'); })).rejects.toThrow('insufficientPermissions');
+  expect(waits).toEqual([60_000]);
 });

@@ -33,10 +33,12 @@ export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void>
   if (lookup) {
     // Authors' display names for the raw rows (D-284 (12)): one users.info per user per process, a failure is no name.
     const names = new Map<string, string | null>();
+    const emails = new Map<string, string>();
+    src.userEmails = emails;
     src.userNames = async (ids) => {
       const out: Record<string, string> = {};
       for (const id of ids) {
-        if (!names.has(id)) names.set(id, await lookup(id).catch(() => null));
+        if (!names.has(id)) names.set(id, await lookup(id, (email) => emails.set(id, email)).catch(() => null));
         const n = names.get(id);
         if (n) out[id] = n;
       }

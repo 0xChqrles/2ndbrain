@@ -41,6 +41,7 @@ export const RawTelegram = z.strictObject({
    */
   sender_bot: z.literal(true).optional(),
   /** The sender's display name from its User entity (D-284 (12)); absent on older rows and when none was sent. */
+  sender_phone: z.string().optional(),
   sender_name: z.string().min(1).max(200).optional(),
 }).refine((r) => r.chat.peer === peerKey(r.message.peerId), { message: 'chat does not match the message peer' });
 export type RawTelegram = z.infer<typeof RawTelegram>;

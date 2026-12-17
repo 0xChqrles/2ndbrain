@@ -78,7 +78,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         idleMs: SESSION_IDLE_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
         systemAppend, systemAppendFile: join(o.dataDir, 'packs', `${i.threadId}.md`),
         prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
-          fresh: withLiveTail(tail, chatPrompt({ parts: i.parts, history: i.history, message: i.message, redo: i.redo }), i.recalled) } })
+          fresh: withLiveTail(tail, chatPrompt({ parts: i.parts, history: i.history, message: i.message, redo: i.redo }), i.freshRecall ?? i.recalled) } })
         .finally(release);
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
       return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, ...(t.touched ? { touched: t.touched } : {}),

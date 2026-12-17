@@ -10,10 +10,13 @@ import type { JsonObject } from '../core/hash.js';
 import { WriterOutput } from '../core/protocol.js';
 import type { WriterCall, WriterHook } from '../gate/drafts.js';
 import { findPersonFile } from '../harness/knowledge.js';
+import { compactEvidence, recipientContext } from './knowledge.js';
+import { directory } from './synthesis.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError } from './jobs.js';
 import type { WriterInput } from './ports.js';
-import { runStep, threadMessages, type OrchDeps } from './support.js';
+import { localDate } from './day.js';
+import { loadOwnerSettings, runStep, threadMessages, type OrchDeps } from './support.js';
 
 /** A person's file in `<knowledge>/people/`, found by its entity line (plan K2): its text, or null. */
 export function personFile(knowledgeDir: string | null, entityId: string): string | null {
@@ -22,8 +25,11 @@ export function personFile(knowledgeDir: string | null, entityId: string): strin
 }
 
 /** The Writer's input for one draft (plan W3). */
-export async function writerInput(deps: Pick<OrchDeps, 'sql'>, knowledgeDir: string | null, c: WriterCall): Promise<WriterInput> {
+export async function writerInput(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now'>, knowledgeDir: string | null, c: WriterCall): Promise<WriterInput> {
   const { sql } = deps;
+  const { timeZone: zone } = await loadOwnerSettings(sql, deps);
+  const [reply] = c.replyTo ? await sql<{ occurred_at: Date }[]>`SELECT occurred_at FROM events WHERE id = ${c.replyTo}` : [];
+  const dates = [localDate(deps.now(), zone), ...(reply ? [localDate(reply.occurred_at, zone)] : [])];
   // The recipient: the author of the message answered, else of the thread's newest inbound message.
   const [to] = await sql<{ id: string; name: string }[]>`
     SELECT a.id::text, a.name FROM events e JOIN entities a ON a.id = e.author_id
@@ -31,18 +37,21 @@ export async function writerInput(deps: Pick<OrchDeps, 'sql'>, knowledgeDir: str
        OR (${c.replyTo}::uuid IS NULL AND e.thread_key = ${c.threadKey} AND e.direction = 'in' AND e.erased_at IS NULL)
     ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1`;
   const own = await sql<{ at: Date; text: string }[]>`
-    SELECT e.occurred_at AS at, e.text FROM events e
+    SELECT e.occurred_at AS at, e.text FROM events e JOIN sources src ON src.id = e.source_id
       JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize'
     WHERE ns.result->'conversation'->>'key' = ${c.conversation} AND e.direction = 'out' AND e.origin = 'owner'
-      AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND e.text IS NOT NULL AND e.erased_at IS NULL AND e.occurred_at >= src.activated_at
+      AND (e.occurred_at AT TIME ZONE ${zone})::date = ANY(${dates}::date[])
     ORDER BY e.occurred_at, e.id`;
   const style = knowledgeDir !== null && existsSync(join(knowledgeDir, 'STYLE.md'))
     ? readFileSync(join(knowledgeDir, 'STYLE.md'), 'utf8') : null;
+  const ids = to ? (await directory(sql)).get(to.id)?.ids ?? [to.id] : [];
+  const file = ids.map((id) => personFile(knowledgeDir, id)).find((v) => v !== null) ?? null;
   return {
     brief: c.brief,
-    conversation: await threadMessages(sql, c.threadKey), // the whole thread (D-319)
-    recipient: to ? { name: to.name, file: personFile(knowledgeDir, to.id) } : null,
-    style,
+    conversation: await threadMessages(sql, c.threadKey, { liveDays: { zone, dates } }),
+    recipient: to ? { name: to.name, file: file === null ? null : recipientContext(file) } : null,
+    style: style === null ? null : compactEvidence(style),
     owner_messages: own.map((m) => ({ at: m.at.toISOString(), text: m.text })),
     previous: c.previous,
   };

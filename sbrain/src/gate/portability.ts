@@ -16,6 +16,8 @@
 // what those rows point at so the graph re-imports: the events cited as evidence, the sources of those events, and the
 // sessions and agents the claims and threads name (as stubs: the fields below). Operational state is not memory and
 // stays behind (§8.2): proposals, drafts, runs, raw rows, `messages.run_id`, `events.raw_id` (D-210).
+// With the knowledge bundle go the events its files cite (D-425): a dated journal entry whose originals stayed behind
+// could not be checked any more. Every version of a cited message goes, or an edit would be undone by the import.
 //
 // This module is the only caller of memory_import_* (test/writers.test.ts); the SQL refuses a non-empty database.
 
@@ -47,7 +49,7 @@ const IMPORT_BATCH = 500;
 
 /**
  * One SELECT per type, each yielding `j` (the row as jsonb) in a deterministic order. `$1` is the domain filter (NULL:
- * everything). Claims are filtered by lineage, so a lineage is never split.
+ * everything). Claims are filtered by lineage, so a lineage is never split. `$2`: the record ids the knowledge files name.
  */
 function exportQueries(): Record<LineType, string> {
   const claims = `SELECT c.* FROM claims c WHERE $1::text IS NULL
@@ -56,7 +58,9 @@ function exportQueries(): Record<LineType, string> {
                          OR k.claim_id IN (SELECT id FROM (${claims}) x)`;
   const evidence = `SELECT e.* FROM claim_evidence e WHERE e.claim_id IN (SELECT id FROM (${claims}) x)`;
   const events = `SELECT ev.* FROM events ev WHERE ev.id IN (SELECT event_id FROM (${evidence}) x WHERE event_id IS NOT NULL
-                    UNION SELECT source_event FROM (${commitments}) y WHERE source_event IS NOT NULL)`;
+                    UNION SELECT source_event FROM (${commitments}) y WHERE source_event IS NOT NULL
+                    UNION SELECT v.id FROM events c JOIN events v ON v.source_id = c.source_id AND v.object_key = c.object_key
+                      WHERE c.id = ANY($2::uuid[]) AND v.erased_at IS NULL AND ($1::text IS NULL OR v.domain = $1::text))`;
   // Every thread of the domain and every message of those threads (version 2, D-347), and the threads of the messages
   // cited as evidence (a claim of the domain may cite a turn of another domain's thread).
   const threads = `SELECT t.* FROM threads t WHERE $1::text IS NULL OR t.domain = $1::text
@@ -108,7 +112,7 @@ export interface ExportResult {
  * The export as lines (header first), from one consistent snapshot. Read-only: it runs in a read-only, repeatable-read
  * transaction with the session settings that make PostgreSQL's text output of times, ranges and bytes fixed.
  */
-export async function exportMemory(sql: Sql, opts: { domain?: string | null; knowledge?: KnowledgeRef | null } = {})
+export async function exportMemory(sql: Sql, opts: { domain?: string | null; knowledge?: KnowledgeRef | null; cited?: readonly string[] } = {})
   : Promise<ExportResult> {
   const domain = opts.domain ?? null;
   const knowledge = opts.knowledge ?? null;
@@ -122,7 +126,7 @@ export async function exportMemory(sql: Sql, opts: { domain?: string | null; kno
     const body: string[] = [];
     for (const type of TYPE_ORDER) {
       const q = queries[type];
-      const rows = await tx.unsafe<{ j: JsonValue }[]>(q, q.includes('$1') ? [domain] : []);
+      const rows = await tx.unsafe<{ j: JsonValue }[]>(q, q.includes('$2') ? [domain, [...opts.cited ?? []]] : q.includes('$1') ? [domain] : []);
       counts[type] = rows.length;
       for (const r of rows) body.push(line(type, r.j));
     }

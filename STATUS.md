@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-14 (identity resolution, D-414, the web cockpit's Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,146 @@ _Last updated: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTra
 **Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### Dated state across memory and answers (2026-12-16, issue #105, D-422 to D-425, migration 0050)
+
+Built, not deployed. One view of where a subject stands at a date (`src/gate/state.ts`) now feeds the main agent's
+`<situation>` block, the `memory_state` tool, the Knowledge reader and the recall inspector. Sleep marks decisions,
+conditions and promises on the journal lines it already writes. `test/state.test.ts` replays the workshop and the choir
+worlds of `evals/state.json`, and `test/day.test.ts` carries a condition through two nights, its answer and an erasure.
+`sbrain eval state`, live on `gemini-4-neon`, 2026-12-16, 18 cases per reader, three runs, all scored with the final
+checks: the dated reader answers 17, 17 and 18 cases without a fault, the D-421 reader 13, 14 and 13. The answers were
+also read by hand. That reading found an error both readers made and the first checks missed (a refusal makes the
+promised call due); the third run has the instruction for it and the dated reader gets it right. The D-421 reader's steady
+failures are an earlier snapshot, which it cannot take, citing later messages for an earlier date, and that call; with
+many repeated reminders it lost the decisive message in two of the three runs. It was already right on the simple cases
+and behind oversized documents. These cases guided the instructions, so they are a development set.
+**Held out:** a third world (a flat share, 10 cases) was written with its expected answers after the instructions were
+final, run twice, and nothing was changed after it. The dated reader is right on 10 and 10, the D-421 reader on 9 and 9:
+the one it misses is the earlier snapshot. So on new ordinary questions of this size the two answer alike; what is shown to be
+gained is the earlier moment, the stated basis and the trace. Neither mentioned the contradicting hearsay every time.
+On 480,000 synthetic records the view adds under 0.1 s for distinctive words and about 2 s for two very common ones, as
+much as `memory_search` itself.
+**First real question (D-426).** On the VPS preview the owner asked for a month-by-month forecast and the first version
+failed: a year-old document held the whole frame, so nothing the reader opened arrived, and five old promises were read as
+today's state. The memory itself was right. No case here asked a broad question over a long old document. Fixed and covered
+by `test/knowledge.reader.test.ts`. The same question, rerun on the same archive, now starts from the right facts; the owner
+finds no wrong fact taken from the record and is not fully convinced by the forecast itself. After the fix, one live run
+per set: 17 of 18 by the checks, the last a correct answer the pattern misread (since corrected), and 10 of 10 held out;
+the D-421 reader 13 and 8.
+To do by hand: deploy with migration 0050 (the paired preview already runs this reader, without the migration), and look at
+the first nights' `state` marks. [UNVERIFIED] Other broad questions on the owner's archive.
+
+### Cross-app people pass (2026-12-14, D-414, no migration)
+
+Offline rebuilds review the full roster before the retrospective. See `test/rebuild-identities.test.ts`
+for original citations, disjoint merges, Instagram, namesakes, pair redirects and closeness. Former titles
+participate in named recall. [UNVERIFIED] Quality of the model's decisions on a complete archive.
+
+### Knowledge section in the web cockpit (2026-12-14, issue #103, D-406 to D-411, migration 0049)
+
+The web cockpit gains `/knowledge` (INTERFACE §11.1). It lets the owner search and browse memory, follow citations to
+their records, resolve identities through stored bindings, and see relationships, timelines, history and the rebuild
+candidate. The recall inspector runs `turnRecall` itself, in a transaction that always rolls back. The owner can flag
+an entry or correct it: corrections are owner commits through To check and `commitPaths`, or `correctClaim` with
+channel `web`. Branch `knowledge-explorer`. Covered by `test/knowledge.{explore,relations,recall,feedback,fixture}.test.ts`
+on synthetic fixtures (release example, empty, project-only, multilingual): grouped search, conflicting dates,
+third-party reports, namesakes, a renamed profile, unavailable and erased evidence, inspector parity with an agent turn,
+read-only checks, candidate isolation, conflicts, curator merges, export → import and forget; `test/knowledge.web.test.ts`
+walks the release example end to end over HTTP with no workers (state kept in every link, CSP, labels, every GET
+read-only). `sbrain cockpit web` serves
+the section with the workers stopped (D-411). [UNVERIFIED] Use on the real instance, on a phone, and the speed of a
+broad search over a large index.
+
+### The cockpit's redesign (2026-12-14, D-415, no migration)
+
+Every page of the web cockpit is redrawn on one design system (`src/cockpit/web/design.ts`, INTERFACE §11.1 "Look",
+"Shell", "Comforts"): a left rail on a laptop, a top bar and a bottom tab bar on a phone, the system's state on every
+page, dark and light. Routes, forms, auth and the CSP are unchanged; the web and knowledge suites pass unchanged.
+[UNVERIFIED] On the owner's phone as an installed app, and with real data.
+
+### One run per Knowledge search (2026-12-15, D-417, no migration)
+
+The search page ran the whole ranked query once per 500 hits, so a common word took 11 s and a one-letter word almost
+7 minutes on the VPS; it now reads every hit in one run (0.6 s and 3.1 s, same results)
+`[R:vps-timing-2026-12-15]`. The rebuild preview on the VPS (`sbrain-review-ui`, port 8443) runs D-415 to D-417 from a
+copy of the web files; the main cockpit (port 443) still runs the committed code and gets them with the next deploy.
+
+### A readable cockpit and the memory's own shapes (2026-12-15, D-416, no migration)
+
+Type is larger and brighter everywhere. The Knowledge section now opens on what the memory holds as current, a dot a
+day for the last 26 weeks, the people around the owner (an orbit and a list with each person's weekly pulse), the
+projects and the layers of the memory; a profile opens as a portrait, a journal page as a diary page, and sources are
+numbered like footnotes (`knowledge/life.ts`, INTERFACE §11.1 "The memory's own shapes"). Counts come from `events`
+through stored bindings, no model call. On the VPS (483,829 events) the overview takes 0.35 s and People 0.22 s in the
+server `[R:vps-timing-2026-12-15]`. [UNVERIFIED] The owner's phone.
+
+### The cockpit over Tailscale (2026-12-14, issue #103, D-413, no migration)
+
+`sudo sbrain cockpit expose [--check|--off]` publishes the web cockpit on the tailnet (`tailscale serve`) and writes
+`SBRAIN_COCKPIT_URL`; `provision.sh --tailscale` installs Tailscale; `deploy/README.md` "Reach the cockpit over
+Tailscale" is the path from a fresh VPS to a paired phone. [UNVERIFIED] On a real VPS and tailnet.
+
+### French memory (2026-12-14, D-404, no migration)
+
+New memory and synthesis prompts ask for French prose with original quotes and vocabulary.
+The rebuild reuses verified extraction pages from before the change. See `day.test.ts` for the
+resume test. [UNVERIFIED] Recall on the complete rebuilt archive.
+
+### Selective Gmail replay (2026-12-13, D-403, no migration)
+
+The offline rebuild can skip routine automated mail before extraction. See `deploy/README.md` for the
+private setting and `google.db.test.ts` for coverage. [UNVERIFIED] Recall across the full mailbox.
+
+### Connections between people (2026-12-13, D-402, no migration)
+
+The offline rebuild reviews pair evidence after creating profiles and before the global retrospective.
+The root curator can add dated connections during sleep. See `relationships.test.ts` and `day.test.ts`
+for identity merges, citation validation, redaction and retrieval. [UNVERIFIED] Quality on the full archive.
+The live knowledge branch stays separate from the candidate during evaluation.
+
+### Verify Google plan archive delivery (2026-12-13, D-398, no migration)
+
+The CLI can return valid JSON from a truncated input. Archive extraction and initial review now check a
+unique trailing marker per part before merging. See `absorb.test.ts` and `day.test.ts`. [UNVERIFIED] Coverage
+of prior runs without markers. Their successful status confirms only that work was saved.
+
+### Telegram history and relationship recall (2026-12-13, D-396, D-397, no migration)
+
+History survives provider waits and partial sweeps. Cited relationship profiles can exist before a sender is
+identified. A unique profile title in an owner turn recalls that person's file. Covered by `telegram.test.ts`,
+`synthesis.test.ts` and `day.test.ts`. [UNVERIFIED] Full account coverage and interpretation of historical records.
+
+### Initial review on Neon (2026-12-13, D-394, no migration)
+
+The standalone Google plan worker supports the initial retrospective via `sbrain absorb review`.
+`sbrain/test/day.test.ts` covers job selection, evidence checks, publication and re-entry. Automatic context uses compact evidence references (D-395).
+[UNVERIFIED] Comparative memory quality.
+
+### Google plan extraction (2026-12-12, D-393, no migration)
+
+The Antigravity step extracts cited history on Gemini 4 Neon High. `sbrain absorb run` processes only that
+queue while serve is offline. [UNVERIFIED] Full archive coverage, model quality and throughput.
+
+### Retrospective (2026-12-12, D-392, no migration)
+
+The dedicated GPT review follows archive extraction and returns monthly. `sbrain/test/day.test.ts`
+exercises replay, deferred synthesis, evidence validation, Codex routing, recovery and month rollover.
+[UNVERIFIED] Real archive usage, the live GPT review and subsequent monthly runs.
+
+### Daily memory and synthesis (2026-12-12, D-387 to D-391, no migration)
+
+Historical imports stage cited observations. The nightly root curator synthesizes them across sources and
+maintains a single relationship profile across linked accounts. `sbrain/test/synthesis.test.ts` covers identity
+collisions, ambiguous metadata, merging, interruption and context retrieval. [UNVERIFIED] Real curator quality
+and the accuracy of cross-app inferences without a shared provider identifier.
+
+The main agent receives new observations across channels during the day. Pending readings share one conversation
+context per local day. Sleep runs inside the existing root curator at `curator_time`, writing cited, searchable
+day files under `knowledge/journal/`. Older WhatsApp and Telegram import jobs hand unread messages to a shared
+pass per source. Tests in `sbrain/test/day.test.ts` cover grouping, resumption, daylight saving, sleep retries,
+late arrivals and archival. [UNVERIFIED] Live engine cache reuse, actual subscription use, and sleep report
+quality.
 
 ### The owner's location from the iPhone (built 2026-12-11 on branch `source-owntracks`; D-385, D-386; no migration)
 
@@ -108,8 +248,9 @@ PR's 0046 (the runner refuses a numbering gap).
 **Owner steps** (the full runbook is `deploy/README.md`, first install step 9):
 
 1. Google Cloud, personal account: a project; enable the Gmail API and the Google Calendar API; Google Auth Platform →
-   Audience **External**, then **Publish app** (In production: no 7-day expiry; Google shows "unverified app" once at
-   login: Advanced → continue); Clients → **Desktop app** → download the JSON →
+   Audience **External**. For the offline import, stay in **Testing** and add the personal address under
+   **Test users**. Use `--mail-readonly` at sign-in. See D-400 for the one-time import and the deploy
+   runbook for persistent sync. Choose **Clients → Desktop app** and download the JSON to
    `/etc/sbrain/creds/google-oauth-client` (`chgrp sbrain`, `chmod 0640`).
 2. Google Cloud, work account: a project in the company's organization; the same two APIs; Audience **Internal**;
    a Desktop app client → `/etc/sbrain/creds/google-oauth-client-work`. If the Workspace admin restricts third-party

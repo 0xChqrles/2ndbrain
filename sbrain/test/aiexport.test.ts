@@ -250,7 +250,7 @@ describe.skipIf(!TEST_DB_URL)('the import (live database)', () => {
   const NOW = new Date('2026-12-09T09:00:00Z');
   const gate: GateDeps = { registry: m0Registry(), timeZone: 'Europe/Paris', now: () => NOW };
   const runs: AgentRunInput[] = [];
-  let script: (i: AgentRunInput) => Promise<string> = async () => JSON.stringify({ report: 'Nothing.', commitments: [], asks: [] });
+  let script: (i: AgentRunInput) => Promise<string> = async () => JSON.stringify({ observations: [], report: 'Nothing.', commitments: [], asks: [] });
   const port: AgentRunPort = {
     run: async (i) => { runs.push(i); return { text: await script(i), engineSessionId: null }; },
     missionWorkspace: async () => { throw new Error('no missions here'); },
@@ -287,7 +287,7 @@ describe.skipIf(!TEST_DB_URL)('the import (live database)', () => {
     const dir = join(tmp, `k${n}`, 'knowledge');
     expect(ensureKnowledgeRepo(dir).error).toBeNull();
     runs.length = 0;
-    script = async () => JSON.stringify({ report: 'Nothing.', commitments: [], asks: [] });
+    script = async () => JSON.stringify({ observations: [], report: 'Nothing.', commitments: [], asks: [] });
     deps = { sql: db.sql, gate, now: () => NOW, knowledgeDir: dir, dataDir: join(tmp, `k${n}`, 'data'), steps: { agentRun: port } as never };
     await db.sql`DELETE FROM jobs`;
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
@@ -420,13 +420,13 @@ describe.skipIf(!TEST_DB_URL)('the import (live database)', () => {
       expect(existsSync(people) ? readdirSync(people).filter((f) => f.endsWith('.md') && f !== 'README.md') : []).toEqual([]);
       writeFileSync(join(i.cwd ?? '', 'USER.md'), `${readFileSync(join(i.cwd ?? '', 'USER.md'), 'utf8')}\n- Gardens with a neighbour; bakes.\n`);
       const ev = [...t.matchAll(/· event ([0-9a-f-]{36})$/gm)].map((m) => m[1] ?? '');
-      return JSON.stringify({ report: 'USER.md', commitments: [{ event: ev[2], side: 'me', text: 'Order compost', due_text: 'Friday' }],
+      return JSON.stringify({ observations: [], report: 'USER.md', commitments: [{ event: ev[2], side: 'me', text: 'Order compost', due_text: 'Friday' }],
         asks: [{ event: ev[3], text: 'An ask from an AI' }] });
     };
     expect(await absorbStage(deps, job, null)).toBe('absorbed');
     expect(runs).toHaveLength(1);
     const dir = deps.knowledgeDir ?? '';
-    expect(spawnSync('git', ['-C', dir, 'show', 'HEAD:USER.md'], { encoding: 'utf8' }).stdout).toContain('- Gardens with a neighbour; bakes.');
+    expect(spawnSync('git', ['-C', dir, 'show', 'HEAD:USER.md'], { encoding: 'utf8' }).stdout).not.toContain('- Gardens with a neighbour; bakes.');
     // Nothing is a commitment or an ask; every message of the source is read.
     expect(await db.sql`SELECT 1 FROM commitments c JOIN events e ON e.id = c.source_event WHERE e.source_id = ${src}`).toEqual([]);
     expect(await db.sql`SELECT 1 FROM event_stages s JOIN events e ON e.id = s.event_id
@@ -437,7 +437,7 @@ describe.skipIf(!TEST_DB_URL)('the import (live database)', () => {
     script = async (i) => {
       expect(i.prompt).toContain('STYLE.md from the owner\'s Claude data export');
       expect(i.prompt).toContain('## Writing to AI assistants');
-      return JSON.stringify({ report: 'STYLE.md', commitments: [], asks: [] });
+      return JSON.stringify({ observations: [], report: 'STYLE.md', commitments: [], asks: [] });
     };
     expect(await absorbStage(deps, { source: src, style: true }, null)).toBe('absorbed');
     expect(await absorbStage(deps, job, null)).toBe('nothing');
@@ -452,7 +452,7 @@ describe.skipIf(!TEST_DB_URL)('the import (live database)', () => {
     script = async (i) => {
       const t = readFileSync(/ in (\S+transcript\.md)/.exec(i.prompt)?.[1] ?? '', 'utf8');
       sizes.push([...t.matchAll(/· event /g)].length);
-      return JSON.stringify({ report: 'r', commitments: [], asks: [] });
+      return JSON.stringify({ observations: [], report: 'r', commitments: [], asks: [] });
     };
     await expect(absorbStage(deps, { source: src, all: true }, null, undefined, { sliceChars: 150 })).rejects.toThrow('absorb: the next slice');
     expect(sizes[0]).toBeGreaterThanOrEqual(1);

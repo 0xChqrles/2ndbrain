@@ -4,7 +4,7 @@
 // user turn (harness/prompt.ts liveTail).
 //
 // The main agent's pack, most stable first:
-//   1. SOUL.md, USER.md, MEMORY.md, whole;
+//   1. SOUL.md, the Essentials of USER.md (legacy: whole), MEMORY.md;
 //   2. every project's `## Now` (projects/<slug>/PROJECT.md);
 //   3. the standing state: open commitments both ways, and the inbound items a halt stopped (the heartbeat's);
 //   4. the root notes (threads', inbound sessions', missions'; D-343, D-344) past the curator's watermark, plus today's
@@ -15,7 +15,7 @@
 // An inbound session's pack (P5) is the main agent's plus the sender's `people/` file; the item and its conversation
 // are in the session's seed (orch/inbound.ts).
 //
-// A Project Lead's pack (D-339): SOUL.md, USER.md, projects/<slug>/PROJECT.md whole; the project's open commitments; its
+// A Project Lead's pack (D-339): SOUL.md, the owner card, projects/<slug>/PROJECT.md; the project's open commitments; its
 // notes past the project's watermark plus today's and yesterday's; the Lead's other threads whose note is not committed
 // (as 5.); the handoffs its thread consumed (P7, D-340): each note with the conversation it came from up to the call;
 // the project's file tree.
@@ -34,8 +34,13 @@
 import type { Db, Sql } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
 import { projectOfLead } from '../core/agents.js';
+import { activeJournal, experienceBlock, experiences, JOURNAL, localDate, shiftDay } from './day.js';
+import { profileIds } from '../harness/knowledge.js';
+import { directory } from './synthesis.js';
 import { stoppedInbound } from './heartbeat.js';
-import { git, indexable, readBlobs, splitSections } from './knowledge.js';
+import { compactEvidence, git, indexable, readBlobs, recipientContext, splitSections } from './knowledge.js';
+
+export { localDate } from './day.js';
 
 export interface PackDeps {
   sql: Db;
@@ -55,11 +60,6 @@ export interface Pack {
   commit: string | null;
   /** What it holds, in order: file paths, `path#section`, message ids, `commitment:<id>`, `event:<id>`. */
   items: string[];
-}
-
-/** YYYY-MM-DD in `timeZone`. */
-export function localDate(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
 }
 
 /** "Tue 2026-12-01 10:02 Europe/Paris". */
@@ -82,7 +82,6 @@ interface Tree {
 export const noteRe = (scope: string): RegExp => new RegExp(`^${scope}notes/(\\d{4}-\\d{2}-\\d{2})/[^/]+\\.md$`); // scope: no metacharacters
 const THREAD_NOTE_RE = /(?:^|\/)notes\/[^/]+\/thread-([0-9a-f-]{36})\.md$/;
 const PROJECT_INDEX_RE = /^projects\/([a-z0-9][a-z0-9_-]{0,31})\/PROJECT\.md$/;
-const ENTITY_LINE_RE = /^sbrain-entity:\s*([0-9a-f-]{36})\s*$/i;
 const SHA_RE = /^[0-9a-f]{40,64}$/;
 
 const list = (b: Buffer | null): string[] => (b === null ? [] : b.toString('utf8').split('\0').filter((p) => p !== ''));
@@ -125,7 +124,7 @@ export function watermark(json: string | undefined, key: string): string | null 
 /** A file's first line, the `sbrain-entity:` binding of a person's file skipped. */
 function firstLine(text: string): string {
   const lines = text.split(/\r?\n/);
-  const at = ENTITY_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
+  const at = profileIds(text).length;
   return (lines[at] ?? '').trim();
 }
 
@@ -142,8 +141,9 @@ function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'
   for (const path of paths) {
     const text = tree.files.get(path);
     if (text === undefined) continue;
-    b.parts.push(block(tag, ` path="${path}"`, text));
-    b.items.push(path);
+    const essentials = path === 'USER.md' ? splitSections(text).find((s) => s.heading === 'Essentials') : undefined;
+    b.parts.push(block(tag, ` path="${path}"`, compactEvidence(essentials?.text ?? text)));
+    b.items.push(essentials ? `${path}#${essentials.section}` : path);
   }
 }
 
@@ -183,7 +183,7 @@ async function addStandingState(b: Builder, deps: PackDeps, projectId: string | 
 function addNotes(b: Builder, deps: PackDeps, tree: Tree, scope: string): void {
   const re = noteRe(scope);
   const today = localDate(deps.now, deps.timeZone);
-  const yesterday = localDate(new Date(deps.now.getTime() - 24 * 3_600_000), deps.timeZone);
+  const yesterday = shiftDay(localDate(deps.now, deps.timeZone), -1);
   const notes = tree.paths.filter((p) => {
     const d = re.exec(p)?.[1];
     return d !== undefined && (d === today || d === yesterday || tree.pastWatermark.has(p));
@@ -204,7 +204,7 @@ const turnsText = (turns: readonly { author: 'owner' | 'agent'; text: string }[]
 /** The agent's other threads whose note is not committed: open ones, those closed since yesterday, the last one closed (P4). */
 async function addOtherThreads(b: Builder, deps: PackDeps, tree: Tree, agentId: string, threadId: string | null | undefined): Promise<void> {
   const { sql } = deps;
-  const yesterday = localDate(new Date(deps.now.getTime() - 24 * 3_600_000), deps.timeZone);
+  const yesterday = shiftDay(localDate(deps.now, deps.timeZone), -1);
   const noted = new Set(tree.paths.flatMap((p) => THREAD_NOTE_RE.exec(p)?.[1] ?? []));
   const since = new Date(deps.now.getTime() - 48 * 3_600_000);
   const threads = (await sql<{ id: string; surface: string; opened_at: Date; closed_at: Date | null; last: boolean }[]>`
@@ -228,7 +228,7 @@ async function addOtherThreads(b: Builder, deps: PackDeps, tree: Tree, agentId: 
 
 /** The file tree (under `prefix`), each file with its first line. */
 function addTree(b: Builder, tree: Tree, prefix = ''): void {
-  const paths = tree.paths.filter((p) => p.startsWith(prefix));
+  const paths = tree.paths.filter((p) => p.startsWith(prefix) && !JOURNAL.test(p) && !p.startsWith('archive/'));
   if (paths.length === 0) return;
   b.parts.push(block('tree', '', paths.map((p) => {
     const first = firstLine(tree.files.get(p) ?? '');
@@ -255,7 +255,7 @@ const MAIN_INTRO = [
  * for, left out of the other threads' turns.
  */
 export async function buildPack(deps: PackDeps, i: { agentId: string; threadId?: string | null;
-  inbound?: { authorId: string | null } }): Promise<Pack> {
+  inbound?: { authorId: string | null; threadKey?: string | null } }): Promise<Pack> {
   const tree = await readTree(deps.knowledgeDir);
   const b: Builder = { parts: [], items: [] };
   // 1. Identity, the owner card, the index.
@@ -273,13 +273,24 @@ export async function buildPack(deps: PackDeps, i: { agentId: string; threadId?:
   await addOtherThreads(b, deps, tree, i.agentId, i.threadId);
   // An inbound session: the sender's people/ file.
   if (i.inbound?.authorId) {
-    const want = i.inbound.authorId.toLowerCase();
+    const id = i.inbound.authorId.toLowerCase();
+    const ids = (await directory(deps.sql)).get(id)?.ids ?? [id];
     const path = tree.paths.find((p) => p.startsWith('people/')
-      && ENTITY_LINE_RE.exec((tree.files.get(p) ?? '').split('\n', 1)[0] ?? '')?.[1]?.toLowerCase() === want);
+      && profileIds(tree.files.get(p) ?? '').some((x) => ids.includes(x)));
     if (path !== undefined) {
-      b.parts.push(block('person', ` path="${path}" sender="true"`, tree.files.get(path) ?? ''));
+      b.parts.push(block('person', ` path="${path}" sender="true"`, recipientContext(tree.files.get(path) ?? '')));
       b.items.push(path);
     }
+  }
+  // Owner threads receive a delta on each turn. Inbound activations are independent.
+  if (i.inbound) {
+    const day = localDate(deps.now, deps.timeZone);
+    const rows = await experiences(deps.sql, day, deps.timeZone,
+      { until: deps.now, compact: true, excludeThread: i.inbound.threadKey ?? null });
+    const journal = activeJournal(tree.files, day);
+    if (journal.length) b.parts.push(block('journal', '', journal.map((x) => `[${x.id}] ${x.text}`).join('\n')));
+    if (rows.length) b.parts.push(experienceBlock(rows, deps.timeZone));
+    b.items.push(...journal.map((x) => x.id), ...rows.map((r) => `observation:${r.id}`));
   }
   // 6. The file tree.
   addTree(b, tree);

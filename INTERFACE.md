@@ -49,14 +49,116 @@
 
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
-**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
+**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve` by `sbrain cockpit expose`, D-413):
 - **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed; *amended by D-353:* the review cards of send mode review, "Drafts to review", §11.2). A read-only card page; Threads, with reply and end; Controls: status, focus, send mode (D-353), halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
+- **Look (D-415).** One design system for every page, in `sbrain/src/cockpit/web/design.ts`: a near-black ground, hairlines, short uppercase labels, panels with corner ticks, dotted lines for measurements and time, and one signal orange for the current place, the main action and what needs the owner. Teal, yellow and crimson mean ok, warning and error, always next to a word. The same drawing on warm paper under `prefers-color-scheme: light`. Text is sized for reading (a 17px root, no label under 11px, secondary text at 4.5:1 or better on the ground; D-416). System fonts only, no image but six line icons served from code at `/i/<name>.svg` and used as CSS masks. A page title is two-tone: the name, then the state in grey ("Inbox 2 drafts to review").
+- **Shell (D-415).** From 64rem wide, a left rail: the mark, the four sections (Inbox with the number of drafts to review, Threads, Knowledge with its own views nested under it, Controls) and, at the bottom, the system's state (running or halted, the mode, held and window-waiting counts), which links to Controls. Narrower, a top bar with the state, a fixed bottom tab bar for the four sections, and Knowledge's views as a strip under the top bar. Pairing and error pages have no shell.
+- **Comforts (D-415).** Send and Drop are one tap on a review card; editing the text and asking for a rewrite open in place (`<details>`, one at a time per card). Focus lengths and the send mode are one-tap buttons. The reply box of a conversation stays at the bottom of the screen. The cockpit's one script also submits a form on Cmd/Ctrl+Enter, grows a text box with its content and opens a conversation at its last message. Every control still works without the script. Motion is short and stops under `prefers-reduced-motion`.
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
-- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
+- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3 (*amended by D-406:* the knowledge browser is built, below).
+
+**Knowledge section (issue #103, D-406 to D-411).** An entry of the cockpit's navigation, between Threads and Controls
+(`/knowledge`, `sbrain/src/cockpit/web/knowledge/`). The owner uses it to
+see what the system remembers, where each item came from, what changed, and what an agent would retrieve now. Every
+page is a shareable URL within the instance. Links keep the reader's place: query, filters, revision, thread and page
+(`q`, `kind`, `scope`, `source`, `from`, `to`, `status`, `offset`, `rev`, `thread`). Interface text is English whatever
+the stored language. Stored text, quotes and scripts are shown exactly as stored, escaped, and times use the owner's
+zone. Browsing makes no model call.
+
+**Optional review conversation (D-418).** The paired snapshot preview can offer a French question form at
+`/knowledge/ask`. A GET shows the current device’s conversation and refreshes while an answer is pending.
+A form POST submits once or starts a new conversation and redirects to the URL without a fragment.
+Pending turns offer a manual refresh link. A GET never resubmits the question. Owner clarifications
+are separate from numbered citations (D-419). The Google plan receives the question, selected history,
+a directory and relevant passages. For each question the reader can open other sections, try alternative names
+and search original records, including the surrounding conversation (D-420). A form can provide keywords,
+exclude originals or restrict those searches to the owner’s Claude prompts. The reader can see the latest
+observed dates for the selected sources. These dates do not guarantee complete coverage. Search both recent
+and high-ranking matches. Carry selected evidence across lookups and share space across rounds (D-421).
+Show the directory size, excerpts
+in the current request and additional lookup count. A source opens a section or an original record.
+A snapshot switch or server restart clears the in-memory discussion. No messages enter the live thread,
+the knowledge repository or the outbox. [UNVERIFIED] Answer quality on the owner’s questions.
+
+**Verified readings (issue #105, D-423, D-424, D-426).** `snapshotChat` (`knowledge/ask-web.ts`) mounts the conversation with the
+dated view of its snapshot (MEMORY §8.6). Each paragraph says how it is known: nothing for a fact, else “Déduction”,
+“Hypothèse”, “Scénario” or “Non établi”, with its date when it answers for an earlier day. Code refuses a fact without a
+source, a source later than the paragraph's date and a number the last call did not show. “Ce que cette lecture a pu voir”
+opens the reading: how far each source reaches, the state read, what was withheld, and for every call the excerpts sent,
+kept, left out and cited. An expected record's id tells where it was lost: not stored, erased, later, outside, not
+retrieved, left out, dropped, summary only, partial, not cited or cited. All of it lives in process and is read-only.
+
+| View | URL | Reads | Changes |
+|---|---|---|---|
+| Overview | `/knowledge` | the index's "Now" section (MEMORY.md), `events` counted per local day and per bound author over 26 weeks, `knowledge_files` (people, projects, journal pages, document kinds with counts), record, conversation and claim counts, recent commits (`git log`) | nothing |
+| Search | `/knowledge/search?q=&kind=&scope=&source=&from=&to=&status=&offset=` | `memorySearch` in the owner's scope (claims, events, messages, file sections: the agents' SQL), every hit in one run (D-417), then `events`, `claims`, `threads` for the filters | nothing |
+| Browse | `/knowledge/browse?kind=&scope=` | `knowledge_files`, `git log` for last-change times; for people and the journal, the same counts of `events` as the overview | nothing |
+| Entry | `/knowledge/doc?path=&rev=&cite=&section=&raw=1` | the file from git objects at HEAD, at `rev` (any commit) or at the candidate; the cited records for the aside | nothing |
+| Record | `/knowledge/record?id=` | `events` (and thread neighbours), `messages`, `threads`, `claims`, `claim_evidence` and the lineage, `audit_log` forget rows, `knowledge_files` (what cites it) | nothing |
+| Person | `/knowledge/person?path=people/<x>.md` | the profile's `sbrain-entity:` / `sbrain-mention:` lines, `entities` (with `merged_into`), `entity_aliases`, the bound accounts' latest `events` | nothing |
+| Relations | `/knowledge/relations?path=&view=list\|graph&kind=&rev=` | relationship files (`sbrain-person:` headers) from the index or git at `rev` | nothing |
+| Timeline | `/knowledge/timeline?path=&from=&to=&kind=&offset=` | cited records, journal sections (`activeJournal`), relationship entries, `git log --follow`, `claims` | nothing |
+| History | `/knowledge/history?path=&a=&b=&diff=1` | `git log --follow`, `git show`, `git diff` | nothing |
+| Candidate | `/knowledge/candidate?path=` | `<data>/rebuild/status.json`, the candidate's commit in the shared object store, `git diff` against HEAD | nothing; never publishes |
+| Recall inspector | `/knowledge/recall?q=&thread=&replay=&agent=&rev=&compare=&at=&expect=` | `turnRecall` over `memory_search` and the index; the situation behind the turn, and at the day or time in `at` (coverage, state, withheld entries, conversations; D-424); the thread's `pack_items`, its runs' `context_manifest.recalled`; for another revision, a temporary index filled from git | nothing: one transaction, always rolled back |
+| Feedback | `/knowledge/feedback`, `/knowledge/feedback/item?id=` | `knowledge_feedback`, the To check sections at HEAD | nothing (a flag whose To check line is gone at HEAD shows as processed; the section's next POST records it) |
+| Flag | `/knowledge/feedback/new?kind=&target=&rev=&q=`, POST `/knowledge/feedback` | the index file that receives the line | a `knowledge_feedback` row, a line under "## To check" of MEMORY.md (or the project's PROJECT.md), an owner commit, a reindex |
+| Correct | `/knowledge/correct?path=&section=&rev=` or `?claim=<id>`, POST `/knowledge/correct` | the file at `rev`, at HEAD and in the working tree; the claim's lineage | a section: the file in the working tree, an owner commit, a reindex, an `applied` row; a claim: a superseding owner claim (`correctClaim`, channel `web`), an `applied` row. Refused with 409, nothing written, when the entry changed since the revision shown |
+
+- **The memory's own shapes (D-416).** The section is about a life and a memory of it, and draws both from the
+  records, with no model call and nothing inferred. *Days*: one dot a day for the last 26 weeks, sized by the records
+  of that day, ringed when the journal has a page for it; a day opens its journal page, else its records on the
+  timeline. *Orbit*: the people heard from, around the owner; the closer ring is who was heard from most in the last
+  four weeks, a hollow dot has gone quiet for two weeks. *Pulse*: one person's records per week as bars. They are
+  counted from `events` through the profiles' stored bindings only (a profile with no linked account says "no
+  record, mentions only"), in the owner's zone, and each figure has the same information as text beside it. The
+  overview opens with what the index holds as current ("Now"), then the days, the people, the projects, how the
+  memory is built (witnessed → believed → written down) and what it learned lately. A person's entry opens as a
+  portrait (monogram, what the profile says first, first and last heard, pulse); a journal page as a dated diary page
+  with the previous and next day. In an entry, a line's bullet says how it is known (seen in a record, told by
+  someone else, inferred or unverified, no evidence cited), and its sources are numbered like footnotes in order of
+  first appearance: the number opens the record alongside, the id stays in the link. Stored text is still shown as
+  written; remembered and quoted text is set in a serif, the interface in the system sans, ids and times in the
+  monospace. The section's navigation is Overview, People, Journal, Timeline, Library (every kind), Search, Recall
+  inspector and Feedback; People, Journal and Library choose their own `kind`, the rest of the place travels.
+- **What each view shows.** Search groups results as synthesized knowledge (by document kind), claims (with status)
+  and original records, and its facets list only values present. An entry shows its sections, with each citation
+  opening its record alongside (`cite=`), and badges for compact, indirect, unverified and unsupported lines. It also
+  lists related entries and links to history, relations, timeline, recall, flag and correct. An event shows its
+  wording, author, source, time, permalink and thread context. A record that is erased, forgotten or not in this
+  instance is labelled and its text is never shown or reconstructed. A person's identity comes from stored bindings
+  only. Namesakes are shown apart ("a shared name is not evidence of identity"), and a profile marked “no linked account”
+  cannot select a sender or recipient. It may cite direct messages or mentions (D-414). The inspector labels a
+  simulation apart from a recorded turn (`replay=` reruns one).
+  It shows what the conversation already holds, what retrieval adds, the skipped hits with their reason, and the
+  block the agent would get, in a `<pre>`, with an estimated token count.
+- **Running it.** With `sbrain serve` the section is part of the web cockpit (127.0.0.1:8792). On a VPS,
+  `sudo sbrain cockpit expose` publishes the cockpit on the owner's tailnet at `https://<host>.<tailnet>.ts.net`
+  (`tailscale serve`, never Funnel) and sets `SBRAIN_COCKPIT_URL`; after `sudo systemctl restart sbrain`,
+  `sudo sbrain cockpit pair` prints the pairing link to open on a phone or laptop signed in to the tailnet, and every
+  page and form, `/knowledge` included, works there (D-413; `deploy/README.md` "Reach the cockpit over Tailscale").
+  With the workers stopped, `sbrain cockpit web` serves the same
+  cockpit alone, on `SBRAIN_WEB_HOST` / `SBRAIN_WEB_PORT` (D-411; stop serve first, they share the port; `deploy/README.md`). Without a knowledge repository the views fall back
+  to the index; history, the candidate, flags and corrections then say they need the repository.
+- **Keyboard.** `/` focuses the search box; `j` and `k` move between results and items; Enter follows the focused
+  link. A "Skip to content" link leads every page, and every control is a plain link or form. The graph is optional:
+  its nodes and lines are links, and the list view holds the same information.
+- **Mobile.** One column: the evidence aside stacks under the entry, and the section's views are a strip under the top
+  bar (D-415). From 64rem wide, the entry and its aside sit side by side, with the aside sticky. No inline style or script (CSP): classes only; the cockpit's one script adds the keys.
 
 CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262; since step 4b `route set <conversation> main|project:<name>|mute`, `clear` and `list`, D-326), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+
+**Offline extraction (D-393).** Run `sbrain absorb run` while serve is stopped to drain the queued history
+on the Google plan. This leaves triage, delivery, the retrospective and nightly processing queued.
+
+**Initial review on the Google plan (D-394).** With serve stopped, `sbrain absorb review` claims only
+`retrospective:initial`. It exits successfully if that job already completed and leaves other jobs queued.
+
+**Retrospective (D-392).** `sbrain absorb retrospective --dry-run` counts additional records without scheduling.
+`sbrain absorb retrospective` queues the initial synthesis once. `sbrain absorb status` includes the latest
+review and progress through the additional records. Reports live under `archive/retrospectives/`.
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 

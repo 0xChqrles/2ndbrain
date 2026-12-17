@@ -11,7 +11,7 @@ import type { QReadOutput, RecapOutput, WriterOutput } from '../core/protocol.js
 import type { QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
 import type { StepAuth, StepEngine } from './engine.js';
-import { qreaderStep } from './steps/qreader.js';
+import { burstStep, qreaderStep } from './steps/qreader.js';
 import { recapStep } from './steps/recap.js';
 import { writeDraft } from './steps/writer.js';
 
@@ -42,6 +42,9 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
 
   return {
     qreader: {
+      async classifyBurst(events, candidates, a) {
+        return (await metered(a).run(burstStep(events, candidates, charter('qreader')), auth(a))).output.readings;
+      },
       async classify(event, candidates, a): Promise<QReadOutput> {
         return (await metered(a).run(qreaderStep(event, candidates, charter('qreader')), auth(a))).output;
       },

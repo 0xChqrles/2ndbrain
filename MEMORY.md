@@ -32,11 +32,15 @@ serve` creates what is missing of this layout at boot and never overwrites a fil
 ```
 knowledge/
   SOUL.md                 # the main agent's voice and persona (owner-edited; the curator never edits it)
-  USER.md                 # the owner card
+  USER.md                 # ## Essentials is the owner card, other sections stay searchable
   MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
   STYLE.md                # the owner's writing voice, for the Writer
+  journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
-  people/<name>.md        # one per person; first line `sbrain-entity: <uuid>` binds it to the entity
+  people/<name>.md        # one profile per known person, linked accounts or a cited mention (D-397)
+  relationships/<hash>.md # dated connections between two profiles (D-402)
+  archive/                 # searchable supporting detail outside the default pack
+  .observations/           # cited import candidates awaiting synthesis (D-390)
   topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
   procedures/  research/
   projects/<slug>/
@@ -270,14 +274,163 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
 - **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue has no daily cap (D-323): every due item is listed, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
 - **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes. *Superseded for `knowledge/` by the knowledge curator below (D-346).*
+- **Sleep (D-387, D-388).** The owner-local day is the unit of experience. The root curator runs for changed
+  days even without notes. It starts with yesterday, then covers intervening days and late routed material.
+  Code assembles chronological live messages, calendar records, changed Bear notes, location stays and moves,
+  and conversations with sbrain. Historical imports have their own pass. Each changed day gets a temporary
+  JSON Lines file in the curator worktree. The curator reconciles plans with outcomes across sources, checks
+  patterns against prior days, and files durable learning in the appropriate standing files. It writes one JSON
+  report per day. Code validates dates and evidence ids, renders Markdown and removes the working files before
+  committing. An invalid report fails the run before publication. A fingerprint of the day's input in the journal
+  skips unchanged work. The journal and permanent edits share the curator's merge, search index and Git export.
+- **Visibility (D-388).** Each journal section cites source ids. A summary is active through the next local day.
+  Observations, situations and inferred patterns have an inclusive local end date or enter the archive immediately.
+  An open situation can instead stay visible until a later entry closes it by its first evidence id. Patterns are
+  marked `[unverified]`. Active entries enter the main agent's awareness. Archived entries remain searchable by cue
+  and readable by path, section or underlying record. Nothing expires from storage. Explicit owner forget also
+  redacts journal lines carrying the forgotten event id or text. Commitments keep their own lifecycle.
+- **Synthesis across sources (D-390).** A slice produces observations with a subject, an insight and evidence
+  from that slice. Code attaches the source, time and author, validates the ids, and publishes only the candidates
+  in `.observations/<run>.jsonl`. Those files are excluded from search and packs. The root curator groups them by
+  person or topic, reads them alongside daily evidence, replaces superseded claims and preserves owner corrections.
+  It can reorganize the files. A claim belongs in standing memory when it changes future help [ASSUMPTION].
+  Archive details under `archive/` when useful for retrieval. The same merge publishes the synthesis and removes
+  exactly its input files. Pending observations alone trigger the nightly root job.
+- **Relationships across apps (D-391).** Sender entities remain distinct for routing. Match unique provider phone
+  numbers on Telegram and WhatsApp and provider email addresses on Slack and email. Reject ambiguous contacts,
+  changed metadata and WhatsApp LIDs as automatic joins. Names never serve as keys. The root curator consults
+  the resulting directory before creating a meaningful profile. One leading `sbrain-entity: <uuid>` line per
+  account makes a link durable across renames and exports. A new link beyond the directory requires a cited
+  owner statement or evidence from each identity. Code checks the ids and the source authors, and the curator
+  judges the meaning [UNVERIFIED]. Omit uncertain matches. Reconcile duplicate bindings before commit and drop
+  empty stubs. The sender context and Writer resolve the same profile across apps.
+- **People known through mentions (D-397).** Preserve distinct dated memories of shared life, changes,
+  communication and the last known situation. Distinguish the speaker from the subject. A profile without
+  a verified messaging identity starts with `sbrain-mention: <uuid>`, then `# Name`. The ID must occur in a
+  citation and identify a non-erased event or an owner message. Such a profile is searchable and cannot select
+  a sender or recipient. On explicit identification, replace the marker with verified entity lines in place.
+  An explicit nonempty `## Essentials` in a detailed profile selects the opening and summary for inbound
+  packs and the Writer. Without one, they receive the full profile. An owner mention can recall the full file.
+  Check existing files first. The standalone initial review keeps ambiguous same-title mentions in its report.
+- **Historical and monthly retrospective (D-392).** Schedule the initial pass with `sbrain absorb retrospective`.
+  It keeps ordinary archive extraction and style jobs intact. A snapshot of older reads from before D-390 and
+  recent routed conversation evidence gets memory-only replay, by source. Consider the latest non-erased
+  versions and leave trashed Bear notes out of the replay. The root's nightly job defers until the initial review
+  finishes, keeping the staged observations together. Wait for imports and extraction to finish, including
+  recovery of failed jobs and unread records. The default review runs through the Codex account with high effort and
+  receives the grouped observations, source notes, identity directory, journal references, existing knowledge
+  and, initially, the owner's conversations with the system. Separate speakers on shared accounts. Compare
+  early preferences and plans with later decisions and outcomes. Update useful standing knowledge, preserve
+  corrections and mark inferences. Code verifies that the cited event and message ids exist, then publishes
+  `archive/retrospectives/initial.md`, the edits, removal of consumed observations and the separate
+  `retrospective` watermark together. The normal note and sleep markers stay intact. Subsequent monthly
+  reviews consider the journal for each completed owner-local month starting with the month of the initial
+  review. The nightly tick catches up missed months oldest first. Each report is searchable at
+  `archive/retrospectives/YYYY-MM.md`. [UNVERIFIED] Quality of attribution and of the conclusions.
+- **Standalone initial review (D-394).** The owner can run that initial job on Gemini Neon XHigh through
+  Antigravity. Present all staged observations inline, with source, date range and directory numbers, alongside
+  standing knowledge, owner dialogue, journal entries and source notes. Resolve finding references to original
+  records, keeping the earliest record and last per speaker for each observation cited. Append supported updates
+  to the relevant sections and file historical findings in the report. Validate references and account bindings
+  in the separate worktree before the usual D-392 merge. Scheduled monthly reviews keep their existing route.
+- **Inline archive delivery (D-398).** For Google plan extraction and initial review, divide large inputs using
+  the encoded prompt size. Keep every record. A long transcript entry can span parts with the same citation ID.
+  Each part must return its unique end marker. Check citations within that part. A multi-part initial review
+  reconciles non-person findings across parts in a final marked call, tracing draft references back to their
+  original sources. Preserve detailed person findings. D-399 partitions large shared files and reduces them
+  to comparison context before review. Include relevant directory entries per page. Reconcile large draft
+  sets recursively, retaining the underlying citations and inference flags. Fail before publishing on
+  non-shrinking summaries, indivisible oversized metadata, missing markers or invalid references.
+- **Offline reconstruction (D-399).** `sbrain absorb rebuild` creates a verified Git bundle of the current
+  knowledge commit and a separate candidate worktree. Leave the live branch, earlier extraction jobs and
+  watermarks untouched. Read the latest non-erased, routed text and captions across historical and recent
+  conversations, notes and exports. Respect routing exclusions, omit trashed notes and use the configured
+  choice for Telegram broadcast feeds. The ordinary sweep can add files omitted during a caption import.
+  Extract on Neon High, grouping by source and conversation. Revisit original records behind prior profile
+  references as leads. Retain the identity directory, earlier bindings and owner corrections. Review
+  relationship evidence separately on High, keeping mentions independent of the author. Run the cross-source
+  review on XHigh. Reuse successful verified pages by input, instructions, schema and route across restarts.
+  Compare private known-answer questions on actual owner-turn recall in the live and temporary candidate
+  indexes. Check expected profile paths, account bindings and answer cues. The result remains separate even
+  when all checks pass. [UNVERIFIED] Semantic recall, disambiguation and historical coverage.
+- **Owner clarifications (D-419).** Preserve corrections for accuracy. Choose what to cover in a profile,
+  relationship review or retrospective from the underlying evidence. Use clarifications to settle contradictions,
+  identify people or supply a missing detail when relevant. Repetition and recency of corrections add no weight.
+  A clarification alone cannot establish a recurring pattern or a personality trait.
+- **Identity review across the roster (D-414).** After profile and pair extraction, compare all draft titles,
+  aliases, account names and brief context on Neon XHigh. Include complete short-name overlaps and standalone
+  email handoffs as leads. Compare across partitions. A cluster of possible matches only groups evidence for
+  review. The decision uses the original messages, with High selecting relevant and contradictory records
+  from oversized histories. XHigh can combine a disjoint group only with distinct cited evidence per member,
+  under D-391. A bound profile needs its own speaker evidence unless the owner explicitly identifies the
+  accounts. An exported display name never becomes a sender ID. Keep ambiguous cases separate.
+  Preserve a prior path when possible, account bindings, timestamps, attributions and cited lines. Record
+  the reason and sources under `## Identité`. Store former titles as `sbrain-alias: <title>` after the title.
+  These trigger unambiguous recall and future evidence lookup only. Redirect pairs, remove self-links and
+  follow reviewed redirects in candidate recall checks. The global retrospective sees the unified directory.
+  Recheck French and English friendship and closeness labels against their own sources, with direct-chat
+  activity and the source's median active days for context. A reply or friendly tone alone cannot establish
+  friendship. Preserve supported interpretations as `[unverified]`. Explicit wording requires a matching
+  source phrase. [UNVERIFIED] Coverage of nicknames, remaining namesakes and semantic judgments on real archives.
+- **Additional replay sources (D-400).** Read Apple Messages as an offline snapshot. Use message GUID and
+  edit time for idempotent storage. Import eligible text from iMessage and optionally SMS and RCS. Exclude
+  reactions, retractions, failed sends and empty media placeholders. Apple handles link via explicit
+  international numbers or exact email addresses under D-391. A parenthesized nickname and the primary
+  title each trigger named recall when unambiguous. For Gmail, reuse the normal ingestion and filtering
+  rules with optional Gmail read-only consent. Hold the final synthesis for missing required sources and
+  incomplete mail imports. [UNVERIFIED] Local retention and message format differences across OS versions.
+- **Third-party reports and Instagram (D-401).** A relevant report by one person about another belongs
+  with the person discussed. Preserve speaker attribution, the date and uncertainty. The profile builder marks
+  evidence exclusively from other speakers or uncertain sources as indirect. Keep a citation to the original
+  message. Leave unresolved mentions to the retrospective when several profiles have the same title
+  or a mention matches only a reserved filename without a matching title or alias (D-405).
+  Import Instagram message JSON as historical text with conversation-local speaker labels. Do not bind a
+  display name to a sender account. Treat shared captions as quoted material. Skip unsent and textless
+  records. [UNVERIFIED] Export coverage and semantic matching across sources.
+- **Relationships between people (D-402).** Store one file per unordered pair, keyed by the SHA-256
+  of the JSON array of sorted profile paths. The two opening `sbrain-person:` lines identify those paths.
+  Preserve direction and attribution in each claim. Date it by its cited evidence and label it observed,
+  reported or inferred. A shared group, an ambiguous name or an incidental mention cannot establish a bond.
+  Account merges redirect the affected files and collapse duplicates. Never use a connection to join accounts.
+  In the offline rebuild, collect original records behind observations and direct name cues after profiles exist.
+  Check competing directory names. Use mail only through cited observations. Batch pairs on High before the
+  global review. Validate same-pair references and require a participant citation for observed interaction.
+  The root curator can supply new facts in a temporary `.relationships.json` report during its existing
+  session. Validate profiles and original event or owner message references before merging. Redact forgotten
+  evidence and remove unsupported headers. An owner cue for one profile recalls a preview per connection.
+  Naming both profiles recalls their shared history, independently of prior previews. Private rebuild checks
+  can include `relationships` entries with `question`, `pair` (two profile paths), `expected` and optional
+  `absent` terms. Score the recalled pair file alone. [UNVERIFIED] Semantic accuracy and historical coverage.
+- **Mail in offline reconstruction (D-403).** The private rebuild setting `mail` defaults to `all` eligible
+  messages. Both `selective` and `correspondence` retain outgoing mail, incoming replies within the
+  same mailbox and thread, starred mail and likely direct correspondence. Skip recognizable incoming
+  access codes and sign-in messages first. In `selective` also retain likely travel, appointment,
+  contract and other significant records based on English and French subjects. Skip remaining bulk
+  and automated mail using category, sender and unsubscribe cues. Apply before building archive pages,
+  profiles and pair evidence. Preserve searchable originals and ordinary routing. Track counts per
+  selection reason. Use the unfiltered snapshot to check source readiness. [UNVERIFIED] Accuracy of
+  category and text cues, especially outside English and French.
+- **Memory language (D-404).** Write new observations, session notes, daily summaries, profile and
+  relationship prose, free headings, topic titles and retrospective findings in natural French. Use the
+  owner's vocabulary, including conventional technical terms. Keep names, quotes and original time
+  expressions such as `due_text` as written. Retain the speaker, tone and uncertainty of reports.
+  Required headings, paths, markers, citations, schema keys and enum values keep their defined form.
+  This does not change the language of replies or rewrite source records. During the transition,
+  the rebuild can reuse a successful extraction under the precise previous prompt after checking
+  its input, route, schema and citations. Always synthesize in French, including from older English
+  observations. [UNVERIFIED] Effect on retrieval across languages.
+- **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
+  profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
+  first UUID and the number of others in the file. The stored files, search index and explicit file reads
+  keep the complete references. Previously frozen packs retain their original bytes.
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
-  `projects/<slug>/` with a `PROJECT.md`) that has notes past its watermark; a root with nothing new gets no job. The
+  `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The
   job runs one agent session (`system/agents/curator.md`, route `curator`: Opus 5.5 at high effort [ASSUMPTION]) in a
   git worktree of its own, `<data>/curator/<root>` on branch `curator/<root>`, made fresh at HEAD (the base). Its first
   message lists the notes to merge and, for the root, the owner's own messages of the last day (for `STYLE.md`); the
-  charter's rules: small Edit calls on existing files, `## Now` current, fronts untouched for weeks to `## Dormant`,
-  superseded facts dated and kept, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
+  charter calls for consolidation, `## Now` current, fronts untouched for weeks to `## Dormant`,
+  superseded facts dated and archived, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
   learned about the owner into `USER.md` and about a person into their `people/` file. After the session, code puts
   `SOUL.md` and `.sbrain/` back as they were at the base, stages every edit and measures it: the session's tool names
   and `git diff --numstat` go into the run's `context_manifest` (information, never enforcement), and a file of 10 lines
@@ -305,31 +458,32 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   code puts `inbox/README.md` back, and a deleted item is not a rewrite. What the owner wrote is confirmed: reshaped into
   the memory format at most, never reverted or "corrected"; a note that contradicts it loses.
 - **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
-  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
-  conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
-  route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
-  and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
+  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. WhatsApp and Telegram user imports run one pass per source, grouped by thread (D-389).
+  Earlier per-chat jobs hand pending work to that pass after recovering any finished slice. Elsewhere the usual
+  per-conversation job runs a memory job of agent `curator`. With Antigravity configured (D-393), a tool-free
+  Gemini 4 Neon step sees the transcript inline. Code resolves local message labels in observations, commitments
+  and asks to the original event UUIDs before storage. An unknown label fails the slice. The configured plan
+  waits on vendor refusal. Installations without Antigravity retain the curator session and transcript file.
+  Both paths use the same worktree and merge protocol. Each activation reads one slice, the
   next 400 messages of the conversation not yet absorbed, or fewer when their text passes `ABSORB_SLICE_CHARS`, 200,000
   characters (at least one; D-363, D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread
-  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
-  makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
-  worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
+  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript with an event reference per message; code
+  stages cited observations without making sender files. Code commits the extraction and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
   run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
   (`event_stages`), the commitments the session reported are inserted (idem key `absorb:<event>:<n>`, at most once),
   and the asks it reported are kept only if no later owner message exists in their thread (SQL): those from the 30
   days before the activation go to the first brief after the source's pass (answer A10), older ones stay in memory.
-  More left: the job goes back to the queue for the next slice, until everything is read. A source's `STYLE.md` is
-  written by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
+  More left: the job goes back to the queue for the next slice, until everything is read. The source's style observations are
+  extracted by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
   source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
   once (a restart after the merge finds the watermark naming its run and only stores, crash point
   `orch.absorb.after_merge`).
   *Slices and AI exports (D-363).* A slice is also cut at about 200,000 characters of text (at least one message):
   an assistant's answers are long. An AI data export's source (D-362) has one job over all its conversations
   (`absorb:<source>:all`), whole conversations in order, one session after another. Its sessions are told the transcript
-  is the owner talking with an assistant: what the owner said, asked, chose and did goes to `USER.md`, `projects/`,
-  `topics/` and the `people/` files that exist (no file is made for the assistant, which is not a person); the
-  assistant's general knowledge is never stored; no commitment or ask is recorded. Its STYLE.md pass writes only a
-  `## Writing to AI assistants` section, and the nightly curator's STYLE.md input leaves those sources out.
+  is the owner talking with an assistant. Extract observations about the owner's choices with care about attribution.
+  Never treat an assistant's general knowledge as an owner fact. Record no commitment or ask. The style pass extracts
+  evidence for `## Writing to AI assistants` separately.
 - **The owner's Bear notes (as built, D-360).** The same pass reads the owner's notes, all of them and for good, not
   only history: every note version a bear source stores routes to it (ARCHITECTURE §7.2, §7.6). Per note only the
   latest unread version is read, once the note has not changed for five minutes; slices are cut at about 200,000
@@ -337,6 +491,13 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   as `[bear <note id>]`, to replace what an earlier version taught when a note it read changes, and what a trashed,
   archived or deleted note means; no commitment, ask or STYLE.md comes from notes. The memory files are where the
   notes' content lives for the agents; every version also stays an event, searchable by `memory_search`.
+
+- **What an entry is (issue #105, D-422).** A journal entry can say what kind of fact it holds, at the end of its line:
+  `- text · evidence <ids> · closes <ids> · state {"nature": …, "subject", "by", "about", "waits", "against"}`. Natures:
+  request, preference, decision, completed, report, inference, question, condition, alternative, followup. `waits` is
+  what would settle, lift or trigger it; `against` cites evidence of an unresolved conflict. Sleep writes it, code
+  checks and files it (`orch/sleep.ts`), entries without it read as before, and forget still redacts the whole line. A
+  night after a redaction files that day again. [UNVERIFIED] How consistently the curator marks real days.
 
 ### 8.6 Retrieval
 
@@ -377,7 +538,47 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a
   `<recalled>` block in the user turn, after the live tail (ARCHITECTURE §5.3). The ids shown are recorded in the run's
   `context_manifest.recalled`. The agent still calls `memory_search` and reads `knowledge/` for anything else.
+- **Named people on main owner turns (D-397).** With daily context, a whole profile title or former title
+  (D-414) in the owner's message recalls that file with compact evidence. Ignore case and accents, skip duplicate titles and
+  prefer a longer matching title over its substring. The file follows the ordinary session scope. Track
+  content hashes in the thread to avoid reinserting unchanged profiles. Fresh sessions receive the current
+  matches. Names never establish account links.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
+- **As built (issue #103, D-408): the recall inspector.** The cockpit's `/knowledge/recall` runs a question through
+  `turnRecall` itself, with an owner turn's inputs: the agent and its domain, the clock and zone, and either a fresh
+  session or a stored thread (its frozen `pack_items` and the `context_manifest.recalled` of its runs). For the same
+  inputs it returns the same ids and block as an agent turn (`test/knowledge.recall.test.ts`). `recallFor` and
+  `turnRecall` take an optional `explain` sink that only records the hits shown and the hits skipped with their reason:
+  recalled earlier, in the pack, the thread's own turn, or already given as a profile, today's or a journal entry.
+  Without the sink they return the same values as before. Another revision (a commit, or the rebuild candidate) is a
+  temporary `knowledge_files` filled from git, dated by its commit's time (`withIndex`/`withIndexAt`,
+  `orch/rebuild-eval.ts`, shared with `compareRecall`). Refresh query plans on that connection after loading
+  each temporary index so prepared lookups resolve the candidate (D-414, `test/day.test.ts`). The inspection
+  runs in one transaction that always rolls back, so
+  recall state, threads, runs, jobs, claims' `use_count` and the live index are unchanged. An expected item that did
+  not appear is explained only by what the path or the stored rows say; otherwise the page says the path gives no
+  reason.
+
+- **As built (issue #105, D-422): the dated view.** `situationAt` (`src/gate/state.ts`) answers "where does this stand,
+  and where did it stand on that day" for the main agent, the `memory_state` tool and the Knowledge reader. It is
+  computed on every read from `events`, `messages`, `knowledge_files`, `claims` and `commitments`; nothing derived is
+  stored, so a late import, an edit, a correction, an identity merge or an erasure counts at the next read and old
+  journals need no rebuild.
+  1. **Two clocks.** `at` is the moment asked about, `known` the snapshot: what had been received by then (the raw
+     row's `received_at`, else the time in the event's UUIDv7). A message that arrived late is absent from an earlier
+     snapshot and present in today's view of the same day.
+  2. **Conversations, not hits.** Word stems are weighted by rarity. Each match brings its neighbours in the
+     conversation, so a "yes" that shares no word with the question comes with what it answers. Records after a match
+     that reuse its rarer words are followed too (`later`): the refusal of an artwork is found from the message that
+     waited for it.
+  3. **State.** Journal entries read as open, closed or recorded. Only a later entry whose `closes` names it settles an
+     open one; time and silence never do. An entry resting on a later, erased or out-of-scope record is withheld.
+  4. **Coverage.** For each source: its last record, its connector's last sign of life, and whether that reaches the
+     moment asked. An import has no sign of life, so its last record is all that is claimed [ASSUMPTION].
+  Subjects are profile, project and topic titles and aliases; people sharing a name stay apart by their bound account.
+  On an owner turn the view becomes a `<situation>` block (`situationBlock`, `orch/recall.ts`) after `<recalled>`,
+  holding only what the conversation has not seen; its ids join `context_manifest.recalled` as `near:<record>` and
+  `state:<entry>:<status>:<hash>`. [UNVERIFIED] Recall of the decisive exchange on the owner's own archive.
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
 
@@ -504,7 +705,25 @@ knowledge-repo rewrite are superseded.
   row, not in the job). The text stays in the repository's history and in older bundles: history is not rewritten
   (plan Q7; `git revert` of older commits keeps working). Files the curator already merged a note into are not
   scanned [ASSUMPTION: the curator's merge quotes notes rarely; the issue asks for `notes/`].
-- **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
+- **As built (issue #103, D-409, D-410, migration 0049): corrections from the cockpit.** The Knowledge section's
+  correction form replaces one section of a file. The new text goes into the working tree and `commitPaths` commits it
+  under the owner's identity (`Owner (web cockpit) <owner@cockpit.invalid>`), so the curator's `ownerEdits` sees an
+  owner edit and keeps it; the index is then rebuilt. The form is refused, with nothing written, when the file at HEAD
+  or in the working tree is not the revision the owner was reading. A claim is corrected by `correctClaim` with channel
+  `web`, as `sbrain memory correct` does. A flag (missing, incorrect, stale, identity) is a dated line under "## To
+  check" of MEMORY.md, or of the project's PROJECT.md, committed the same way, for the curator to process (D-346). An
+  identity flag is the owner's cited statement and changes no binding (D-391). `knowledge_feedback` records each flag
+  and correction, `pending` until its line is gone at HEAD. Forget reaches both: `redactNotes` also redacts the To check
+  lines of the indexes (only those lines), and feedback notes, queries and targets that show a forgotten fragment or name
+  an id in the scope become `[forgotten]`. The table is not exported: the flags' words and the section corrections
+  travel in the knowledge bundle and a claim correction is an exported claim [ASSUMPTION: the row is routing
+  bookkeeping, like a thread's pack].
+- **Evidence of the files travels with them (D-425).** `sbrain export --out` also writes the events the knowledge
+  files cite at the exported commit, with every version of each, so a dated entry can still be checked after an import.
+  Messages nothing cites stay behind, as before. `memory.forget` audit rows list the ids they removed, never words: a
+  file pinned before the erasure that still cites one is withheld as erased.
+- **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/state.test.ts` and `test/day.test.ts`
+  cover the dated view before and after sleep, a correction, an erasure and an import. `test/forget.test.ts` covers erasure:
   after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
   jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).
 

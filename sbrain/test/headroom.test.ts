@@ -72,7 +72,7 @@ describe('headroom (pure)', () => {
       { lanes }, NOW))).toBe('claude-a no data yet · claude-b no data yet · gemini-plan 5h 40% (resets Mon 14:00)');
     expect(laneText(headroomOf(inputs([w('gemini-plan', 'default', 'overall', null, { status: 'rejected', resetsAt: null })]), {}, NOW)[0]!, 'UTC'))
       .toBe('gemini-plan overall rejected (refused)');
-    expect(laneModels(defaultModels(), 'gemini-plan')).toEqual(['gemini-4-hydrogen']);
+    expect(laneModels(defaultModels(), 'gemini-plan')).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
   });
 
   it('without the configuration: the observed lanes, and an API lane only once it spent this month (no cap, D-316)', () => {
@@ -92,12 +92,12 @@ describe('headroom (pure)', () => {
     expect(exhaustedOf(inputs([w('claude-a', 'a', '7d', 1), w('claude-b', 'b', '7d', 1)]), models, { lanes: PLANS }, NOW)).toEqual([]);
     // plan A refused, plan B serves: nothing
     expect(exhaustedOf(inputs([refused('claude-a', 'a', 5 * H)]), models, { lanes: PLANS }, NOW)).toEqual([]);
-    // both plans refused, plans only: every route waits on the plans, one condition, until the first reopening
+    // both plans refused, plans only: every Claude route waits on the plans, one condition, until the first reopening
     const both = [refused('claude-a', 'a', 5 * H), refused('claude-b', 'b', 2 * H)];
     const plans = exhaustedOf(inputs(both), models, { lanes: PLANS }, NOW);
     expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
-    // (every route but the Writer's, which has no Claude rung, D-333)
-    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer'));
+    // The Writer and archive extraction use Gemini and the retrospective uses Codex (D-333, D-392).
+    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer' && r !== 'absorb' && r !== 'initial_review' && r !== 'retrospective'));
     expect(plans[0]?.until).toEqual(at(2 * H));
     // with the Console key every Anthropic route overflows there: nothing waits
     const polled = [...both, w('codex', 'main', '7d', 0.1)];
@@ -110,7 +110,7 @@ describe('headroom (pure)', () => {
     // a codex account with no fresh reading cannot take them (D-306): they wait too, as the picker says
     for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {
       expect(exhaustedOf(inputs([...both, ...codex]), models, { lanes: withCodex }, NOW).map((x) => [x.ladder, x.routes]))
-        .toEqual([['claude-plans+codex', ['qreader', 'recap', 'bulk', 'mission', 'review']], ['claude-plans', noCodexRung]]);
+        .toEqual([['claude-plans+codex', ['qreader', 'recap', 'bulk', 'mission', 'review']], ['claude-plans', noCodexRung], ['codex', ['retrospective']]]);
     }
     // while halted the poller reads nothing (D-307): a stale codex account is judged by its last reading, so no page;
     // its reopening time is the plans' (the alert's text), never a codex retry
@@ -130,7 +130,8 @@ describe('headroom (pure)', () => {
     const lanes: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
     const out = [w('claude-a', 'a', '7d', 0.97, REJ), w('claude-b', 'b', '7d', 0.98, REJ), w('codex', 'main', '7d', 0.99, REJ)];
     const x = exhaustedOf(inputs(out), models, { lanes }, NOW);
-    expect(x.map((g) => g.ladder)).toEqual(['claude-plans+codex', 'claude-plans']);
+    expect(x.map((g) => g.ladder)).toEqual(['claude-plans+codex', 'claude-plans', 'codex']);
+    expect(x[2]?.routes).toEqual(['retrospective']);
     expect(x[0]?.routes).toEqual(['qreader', 'recap', 'bulk', 'mission', 'review']);
   });
 
@@ -244,7 +245,7 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
     const lanes = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }],
       codex: [{ account: 'main' }], gemini: null } };
     const keys = async (): Promise<string[]> => (await evaluateAlerts(db.sql, now, lanes)).filter((c) => c.alert === 3).map((c) => c.key);
-    expect(await keys()).toEqual(['ladder:claude-plans+codex', 'ladder:claude-plans']); // not halted: the freshness rule pages
+    expect(await keys()).toEqual(['ladder:claude-plans+codex', 'ladder:claude-plans', 'ladder:codex']); // not halted: the freshness rule pages
     await db.sql`INSERT INTO system_flags (key, value, updated_by) VALUES ('halt', '{"level": "full"}', 'owner:test')
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by`;
     try {

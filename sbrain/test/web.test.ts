@@ -3,6 +3,7 @@
 // exact rendered hash the page showed and is single-use (no step-up since D-256: every card is approvable here); agent
 // and sender text never becomes markup; pages carry the CSP and load no inline script.
 
+import { execFileSync } from 'node:child_process';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -15,10 +16,11 @@ import { pushAll, webPushNotifier } from '../src/cockpit/web/fanout.js';
 import type { PushMessage, PushSender, PushSubscriptionKeys } from '../src/cockpit/web/push.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
 import { md, plain } from '../src/cockpit/web/html.js';
-import { runWebCli } from '../src/cockpit/web/cli.js';
+import { runWebCli, startCockpitWeb } from '../src/cockpit/web/cli.js';
 import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
 import { loadModeCard } from '../src/core/modes.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { drainJobs } from '../src/orch/jobs.js';
@@ -47,7 +49,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   const origin = (): string => `http://127.0.0.1:${port}`;
 
   function call(method: string, path: string, o: { cookie?: string; form?: Record<string, string>; json?: unknown;
-    origin?: string | null; host?: string; headers?: Record<string, string> } = {}): Promise<Res> {
+    origin?: string | null; host?: string; headers?: Record<string, string>; port?: number } = {}): Promise<Res> {
     const body = o.form ? new URLSearchParams(o.form).toString() : o.json !== undefined ? JSON.stringify(o.json) : null;
     const headers: Record<string, string> = { ...(o.headers ?? {}) };
     if (o.host) headers['Host'] = o.host;
@@ -55,7 +57,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     if (method === 'POST' && o.origin !== null) headers['Origin'] = o.origin ?? origin();
     if (body !== null) headers['Content-Type'] = o.form ? 'application/x-www-form-urlencoded' : 'application/json';
     return new Promise((resolve, reject) => {
-      const r = request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
+      const r = request({ host: '127.0.0.1', port: o.port ?? port, path, method, headers }, (res) => {
         let b = '';
         res.setEncoding('utf8');
         res.on('data', (c: string) => { b += c; });
@@ -103,7 +105,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   });
 
   it('every page carries the CSP and the security headers, and no inline script or style', async () => {
-    for (const path of ['/', '/threads', '/controls', '/app.js', '/sw.js', '/manifest.webmanifest', '/icon-192.png']) {
+    for (const path of ['/', '/threads', '/knowledge', '/controls', '/app.js', '/sw.js', '/manifest.webmanifest', '/icon-192.png']) {
       const r = await call('GET', path);
       expect(r.status, path).toBe(200);
       expect(r.headers['content-security-policy']).toBe(CSP);
@@ -121,12 +123,72 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(icon.headers['content-type']).toBe('image/png');
   });
 
+  it('a browser form post with Origin: null passes on Sec-Fetch-Site: same-origin; pages send no referrer to other sites (D-412)', async () => {
+    const page = await call('GET', '/pair?code=' + 'x'.repeat(43), { cookie: '' });
+    expect(page.headers['referrer-policy']).toBe('same-origin');
+    expect(page.body).toContain('<meta name="referrer" content="same-origin">');
+    const { code } = await createPairingCode(db.sql, now);
+    const r = await call('POST', '/pair', { cookie: '', form: { code, name: 'browser' }, origin: 'null',
+      headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    expect(r.status).toBe(303);
+  });
+
+  it('behind a proxy that forwards Host 127.0.0.1: a POST from the public URL passes only when it is configured; its cookie is Secure (D-413)', async () => {
+    const PUBLIC = 'https://box.example.ts.net';
+    const local = `127.0.0.1:${port}`;
+    // Without SBRAIN_COCKPIT_URL the main server knows no public origin: refused.
+    const { code: c0 } = await createPairingCode(db.sql, now);
+    expect((await call('POST', '/pair', { cookie: '', form: { code: c0, name: 'x' }, host: local, origin: PUBLIC })).status).toBe(403);
+    // `X-Forwarded-Proto: https` from the proxy: the cookie is Secure even on a loopback Host.
+    const fwd = await call('POST', '/pair', { cookie: '', form: { code: c0, name: 'fwd' }, host: local,
+      headers: { 'X-Forwarded-Proto': 'https' } });
+    expect(fwd.status).toBe(303);
+    expect(String(fwd.headers['set-cookie'])).toMatch(/; Secure$/);
+    const pub = createWebServer({ sql: db.sql, gate, now: () => now, haltSentinel: sentinel, killAll: () => 0, publicUrl: `${PUBLIC}/` });
+    await new Promise<void>((r) => pub.listen(0, '127.0.0.1', () => r()));
+    const pport = (pub.address() as AddressInfo).port;
+    try {
+      const plocal = `127.0.0.1:${pport}`;
+      const { code } = await createPairingCode(db.sql, now);
+      expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, host: plocal, origin: 'https://evil.example',
+        port: pport })).status).toBe(403);
+      expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, host: plocal, origin: 'http://box.example.ts.net',
+        port: pport })).status).toBe(403); // not the public origin: the scheme differs
+      const ok = await call('POST', '/pair', { cookie: '', form: { code, name: 'tailnet' }, host: plocal, origin: PUBLIC, port: pport });
+      expect(ok.status).toBe(303);
+      const sc = String(ok.headers['set-cookie']);
+      expect(sc).toMatch(/; Secure$/);
+      const dev = /sb_dev=([A-Za-z0-9_-]{43})/.exec(sc)?.[1] ?? '';
+      const [d] = await db.sql<{ csrf_token: string }[]>`SELECT csrf_token FROM web_devices WHERE name = 'tailnet'`;
+      // Every form of the paired device passes the same way, the Knowledge section's included.
+      // (An unknown project: the form is processed and answered, and nothing changes for the tests that follow.)
+      expect((await call('POST', '/threads', { cookie: dev, form: { project: 'no-such-project', mode: 'quick', _csrf: d?.csrf_token ?? '' },
+        host: plocal, origin: PUBLIC, port: pport })).headers['location']).toBe('/threads?n=no_project');
+      const kn = await call('POST', '/knowledge/feedback', { cookie: dev, form: { _csrf: d?.csrf_token ?? '' }, host: plocal,
+        origin: PUBLIC, port: pport });
+      expect(kn.status).not.toBe(403);
+      expect(kn.status).toBeLessThan(500);
+      expect((await call('POST', '/knowledge/feedback', { cookie: dev, form: { _csrf: d?.csrf_token ?? '' }, host: plocal,
+        origin: 'https://evil.example', port: pport })).status).toBe(403);
+      // The Host-equals-Origin rule still holds next to it (tailscale serve forwards the tailnet name as Host).
+      const { code: c2 } = await createPairingCode(db.sql, now);
+      expect((await call('POST', '/pair', { cookie: '', form: { code: c2, name: 'ts' }, host: 'box.example.ts.net', origin: PUBLIC,
+        port: pport })).status).toBe(303);
+    } finally {
+      await new Promise<void>((r) => pub.close(() => r()));
+    }
+  });
+
   it('pairing: a GET never redeems; a code works once, for 10 minutes; the cookie is HttpOnly, SameSite=Strict, Secure off localhost', async () => {
     expect((await call('GET', '/', { cookie: 'x'.repeat(43) })).status).toBe(401);
     const { code } = await createPairingCode(db.sql, now);
     for (let i = 0; i < 2; i++) expect((await call('GET', `/pair?code=${code}`, { cookie: '' })).body).toMatch(/Pair this device/);
     expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: null })).status).toBe(403); // no Origin
     expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'https://evil.example' })).status).toBe(403);
+    // `Origin: null` (D-412): refused unless the browser itself says the form is this site's.
+    expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'null' })).status).toBe(403);
+    expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'null',
+      headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
     const ok = await call('POST', '/pair', { cookie: '', form: { code, name: '<b>laptop</b>' } });
     expect(ok.status).toBe(303);
     expect(String(ok.headers['set-cookie'])).toMatch(/^sb_dev=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
@@ -343,11 +405,47 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     }
   });
 
+  it('sbrain cockpit web: the web cockpit alone, with the instance\'s knowledge repository and the owner\'s time zone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sbrain-web-alone-'));
+    const knowledge = join(root, 'knowledge');
+    expect(ensureKnowledgeRepo(knowledge).error).toBeNull();
+    const head = execFileSync('git', ['-C', knowledge, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const cfg = loadInstanceConfig({ SBRAIN_ENV: 'dev', SBRAIN_DATA_DIR: join(root, 'data'), SBRAIN_KNOWLEDGE_DIR: knowledge });
+    const jobs = async () => (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs`)[0]?.n;
+    const before = await jobs();
+    // SBRAIN_WEB=off turns serve's web module off; the command asks for the web cockpit itself, so it still listens.
+    const w = await startCockpitWeb({ sql: db.sql, cfg, env: { SBRAIN_WEB: 'off', SBRAIN_WEB_PORT: '0', SBRAIN_WEB_PUSH: 'off',
+      SBRAIN_HALT_SENTINEL: sentinel } });
+    try {
+      expect(w.push).toBeNull();
+      const get = (path: string) => fetch(`${w.url}${path}`, { headers: { Cookie: `sb_dev=${cookie}` } });
+      const k = await get('/knowledge');
+      expect(k.status).toBe(200);
+      expect(k.headers.get('content-security-policy')).toBe(CSP);
+      expect(await k.text()).toContain('aria-current="page">Knowledge</a>');
+      // The history reads the configured repository (the one serve would use), not the index alone.
+      const h = await get('/knowledge/history?path=MEMORY.md');
+      expect(h.status).toBe(200);
+      expect(await h.text()).toContain(head.slice(0, 8));
+      expect((await get('/')).status).toBe(200);
+      expect(await jobs()).toBe(before);
+    } finally {
+      await w.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('sbrain cockpit pair | devices | revoke', async () => {
     const out: string[] = [];
     const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
     expect(await runWebCli(['pair'], db.sql, io, { SBRAIN_COCKPIT_URL: 'https://box.tail1234.ts.net' }, () => now)).toBe(0);
     expect(out[0]).toMatch(/^https:\/\/box\.tail1234\.ts\.net\/pair\?code=[A-Za-z0-9_-]{43}$/);
+    expect(out).toHaveLength(2);
+    out.length = 0;
+    // Unset: the local link, and the one command that puts the cockpit on the tailnet (D-413).
+    expect(await runWebCli(['pair'], db.sql, io, {}, () => now)).toBe(0);
+    expect(out[0]).toMatch(/^http:\/\/localhost:8792\/pair\?code=[A-Za-z0-9_-]{43}$/);
+    expect(out[2]).toContain('`sudo sbrain cockpit expose` publishes the cockpit on your tailnet');
     out.length = 0;
     expect(await runWebCli(['devices'], db.sql, io, {}, () => now)).toBe(0);
     expect(out.some((l) => l.includes('phone'))).toBe(true);

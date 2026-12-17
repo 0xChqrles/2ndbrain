@@ -1,41 +1,39 @@
 {
   "v": 1,
-  "about": "History is absorbed, not triaged (plan step 4b commit 22; D-348, D-349). The sim source is activated on Tue 1 Dec 09:00 UTC; two older conversations arrive: Alex asked the owner in the DM for the Q4 roadmap draft (never answered), and the owner promised Sam a migration guide in #runtime. Neither is Q-read: each conversation is one absorb session (absorb-1, absorb-2) that writes what it learned into knowledge/ (MEMORY.md, the sender's people/ file) (a people/ file per sender, made by code), then a STYLE.md pass reads the owner's old messages (absorb-3). The owner's promise becomes one commitment, Alex's unanswered ask goes to the first brief; nothing is sent. Alex's message after the activation is Q-read as usual. The absorb sessions are the fixture's scripts until recorded live (--agents record).",
+  "about": "D-390. Two pre-activation conversations and one style pass extract observations. No permanent files change before synthesis. A promise becomes one commitment, an unanswered ask goes to the first brief and a later live message gets Q-read.",
   "refs": [
     "D-348",
     "D-349",
-    "D-351"
+    "D-351",
+    "D-390"
   ],
   "start": "2026-11-24T09:00:00Z",
   "activated_at": "2026-12-01T09:00:00Z",
   "runs": {
     "absorb-1": {
-      "edits": [
-        {
-          "path": "MEMORY.md",
-          "text": "# Memory\n\nThe index of this repository: the active fronts, durable facts with dates, and pointers to `people/`, `topics/`, `projects/` and `notes/`. Kept current by the knowledge curator with small edits.\n\n## Now\n\n- 24 Nov: Alex asked the owner for the Q4 roadmap draft; no answer in the DM.\n\n## Dormant\n"
-        }
-      ],
       "text": {
-        "report": "MEMORY.md: Alex's request for the Q4 roadmap draft.",
+        "report": "Extracted a candidate.",
         "commitments": [],
         "asks": [
           {
             "event": "{{event:roadmap}}",
             "text": "Send Alex the Q4 roadmap draft"
           }
+        ],
+        "observations": [
+          {
+            "topic": "Roadmap",
+            "text": "Alex requested the Q4 draft.",
+            "evidence": [
+              "{{event:roadmap}}"
+            ]
+          }
         ]
       }
     },
     "absorb-2": {
-      "edits": [
-        {
-          "path": "topics/migration.md",
-          "text": "# Migration guide\n\n- 25 Nov: the owner promised Sam the migration guide by Thu 3 Dec.\n"
-        }
-      ],
       "text": {
-        "report": "Wrote topics/migration.md: the owner's promise to Sam.",
+        "report": "Extracted a candidate.",
         "commitments": [
           {
             "event": "{{event:guide}}",
@@ -44,20 +42,32 @@
             "due_text": "by Thursday 3 Dec"
           }
         ],
-        "asks": []
+        "asks": [],
+        "observations": [
+          {
+            "topic": "Migration",
+            "text": "Sam needs the migration guide.",
+            "evidence": [
+              "{{event:guide}}"
+            ]
+          }
+        ]
       }
     },
     "absorb-3": {
-      "edits": [
-        {
-          "path": "STYLE.md",
-          "text": "# Style\n\nThe owner's writing voice, per person and per channel, for the Writer. Curated from the owner's own sent messages.\n\n- Sam, #runtime: short, lowercase, no greeting.\n"
-        }
-      ],
       "text": {
-        "report": "STYLE.md: one line on how the owner writes to Sam.",
+        "report": "Extracted a candidate.",
         "commitments": [],
-        "asks": []
+        "asks": [],
+        "observations": [
+          {
+            "topic": "Style",
+            "text": "Lowercase greeting to Sam.",
+            "evidence": [
+              "{{event:guide}}"
+            ]
+          }
+        ]
       }
     }
   },
@@ -103,17 +113,17 @@
         "knowledge": [
           {
             "path": "people/alex.md",
-            "exists": true
+            "exists": false
           },
           {
             "path": "MEMORY.md",
-            "match": [
+            "no_match": [
               "roadmap"
             ]
           },
           {
             "path": "STYLE.md",
-            "match": [
+            "no_match": [
               "no greeting|lowercase"
             ]
           }

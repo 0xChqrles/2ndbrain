@@ -51,7 +51,7 @@ export interface QReadEvent {
   badges: readonly string[];
   forwarded: { fromName: string | null; date: string } | null;
   attachments: readonly { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
-  /** Earlier messages of the thread, oldest first (at most 10). */
+  /** Earlier live messages from the same local day, oldest first. */
   thread: readonly ThreadMessage[];
 }
 
@@ -72,6 +72,9 @@ export interface QReadCandidates {
 }
 
 export interface QReader {
+  /** One read of a pending conversation burst. Results must cover every event exactly once. */
+  classifyBurst?(events: readonly QReadEvent[], candidates: QReadCandidates, auth: StepAuth):
+    Promise<{ eventId: string; reading: QReadOutput }[]>;
   classify(event: QReadEvent, candidates: QReadCandidates, auth: StepAuth): Promise<QReadOutput>;
 }
 
@@ -81,7 +84,7 @@ export interface QReader {
 export interface WriterInput {
   /** What the message must say, from the agent: the Writer decides how, never what. */
   brief: string;
-  /** The conversation being answered or written in, oldest first: the whole thread (D-319). */
+  /** The conversation being answered or written in, on the reply day and today, oldest first. */
   conversation: readonly ThreadMessage[];
   /** Who it goes to: their name and their `people/` file in the knowledge repository, when known. */
   recipient: { name: string | null; file: string | null } | null;
@@ -181,6 +184,7 @@ export interface OwnerTurnInput {
    * the live tail and before the message; '' when there is none.
    */
   recalled: string;
+  freshRecall?: string;
   /**
    * The conversation's engine session (threads.engine_session_id, §5.5): every agent resumes it, so the earlier turns
    * are in its context (D-339); null on the first turn.

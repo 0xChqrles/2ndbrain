@@ -48,6 +48,12 @@ async function gitMust(dir: string, args: readonly string[], what: string): Prom
   return r.out.toString('utf8').trim();
 }
 
+/** Every record id the files name at a commit (the evidence of their entries, D-425). */
+async function citedRecords(dir: string, head: string): Promise<string[]> {
+  const out = await git(dir, ['grep', '-hoiE', '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', head]); // nothing found: null
+  return [...new Set((out?.toString('utf8') ?? '').toLowerCase().split('\n').filter(Boolean))];
+}
+
 /** `git bundle create --all` of the repository into `file`; null when it has no commit (nothing to carry). */
 export async function bundleKnowledge(dir: string, file: string): Promise<KnowledgeRef | null> {
   if (!existsSync(join(dir, '.git'))) return null;
@@ -94,6 +100,7 @@ export async function runExport(argv: readonly string[], sql: Sql, io: OpsIo, op
   const jsonl = argv.includes('--jsonl');
   if ((argv.includes('--out') && !out) || (argv.includes('--domain') && !domain) || (!jsonl && !out)) { io.err(EXPORT_USAGE); return 64; }
   let knowledge: KnowledgeRef | null = null;
+  let cited: string[] = [];
   let file = out;
   if (!jsonl && out) {
     // The directory form (D-347): the repository's bundle first, so the header can name it.
@@ -101,8 +108,9 @@ export async function runExport(argv: readonly string[], sql: Sql, io: OpsIo, op
     file = join(out, MEMORY_FILE);
     await rm(join(out, BUNDLE_FILE), { force: true });
     knowledge = opts.knowledgeDir ? await bundleKnowledge(opts.knowledgeDir, join(out, BUNDLE_FILE)) : null;
+    if (knowledge && opts.knowledgeDir) cited = await citedRecords(opts.knowledgeDir, knowledge.head);
   }
-  const r = await exportMemory(sql, { domain: domain ?? null, knowledge });
+  const r = await exportMemory(sql, { domain: domain ?? null, knowledge, cited });
   const text = `${r.lines.join('\n')}\n`;
   if (file) {
     await writeFile(file, text, { mode: 0o600 });

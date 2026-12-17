@@ -55,8 +55,8 @@ function dirLines(workdir: string): string[] {
 
 /** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
 const TOOL_LINES = [
-  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; mission_start;",
-  'notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
+  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get, memory_state and memory_propose;",
+  'mission_start; notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
   'it and send it, never editing it); action_submit (any other act in the world, at most once); handoff (a piece of work',
   "to a Project Lead with a note: its next conversation starts with it). A tool that changes something (action_submit,",
   'message_draft, message_send, mission_start, notify_owner, handoff) does it once per call in this turn, even if this',
@@ -68,8 +68,8 @@ const TOOL_LINES = [
  * sbrain's memory tools. It works on memory and has nothing to send with: the job's design, not a refusal (D-315).
  */
 const MEMORY_TOOL_LINES = [
-  "sbrain's memory tools are on its MCP server (mcp__sbrain__*): memory_search and memory_get, to read what sbrain",
-  'already knows. Your work is the files of this worktree: nobody reads this conversation and nothing in it is sent.',
+  "sbrain's memory tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_state, to read",
+  'what sbrain already knows. Follow the current run’s output instructions. Nobody reads this conversation and nothing in it is sent.',
 ];
 
 /**
@@ -167,11 +167,10 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
   xreview: ['You are the cross-vendor reviewer of a mission that committed code: another vendor\'s engine wrote it. Review',
     'its commits and answer as asked; your review goes to the agent that owns the mission, with its report.'],
   curator: ['You are the knowledge curator\'s nightly run: merge the notes listed below into the memory files of this',
-    'worktree with small edits, then end with a short account of what you changed. sbrain commits and merges your edits.'],
+    'worktree, then end with a short account of what you changed. sbrain commits and merges your edits.'],
   absorb: ['This is the absorb pass: one conversation\'s history from before sbrain started reading it, or a slice of the',
-    'owner\'s imported chats with an AI assistant, is in the transcript named below. Learn from it: write what is worth',
-    'keeping into the memory files of this worktree with small edits, then end with the JSON object the output schema asks',
-    'for. sbrain commits and merges your edits. History is never answered.'],
+    "owner's imported conversations. Extract cited observations for later synthesis. Return only the requested JSON.",
+    'Do not edit files. History is never answered.'],
 };
 
 /**
@@ -195,7 +194,9 @@ export function backgroundSystemAppend(i: { agentId: string; charter: string; wo
       ? `The current directory, ${i.workdir}, is this mission's own workspace: it is writable and kept after the run.`
       : i.purpose === 'xreview'
         ? `The current directory, ${i.workdir}, is the reviewed mission's workspace: read it, run what you need, and commit a fix when you make one (say so in your answer).`
-        : memoryJob
+        : i.purpose === 'absorb'
+          ? 'Read the transcript and return the structured extraction. The curator will write the files later.'
+          : memoryJob
           ? `The current directory, ${i.workdir}, is your own git worktree of knowledge/ at its current commit: edit the files there; do not commit.`
           : dirLines(i.workdir)[0] ?? '',
     'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',

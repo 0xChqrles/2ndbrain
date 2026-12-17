@@ -250,7 +250,7 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
   const runs: AgentRunInput[] = [];
   /** Each run's transcript, read while the run is on (the pass deletes it after). */
   const transcripts: string[] = [];
-  let script: (i: AgentRunInput) => Promise<string> = async () => JSON.stringify({ report: 'ok', commitments: [], asks: [] });
+  let script: (i: AgentRunInput) => Promise<string> = async () => JSON.stringify({ observations: [], report: 'ok', commitments: [], asks: [] });
   let now = NOW;
   let deps: OrchDeps;
   const port: AgentRunPort = {
@@ -306,7 +306,7 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
     runs.length = 0;
     transcripts.length = 0;
     now = NOW;
-    script = async () => JSON.stringify({ report: 'ok', commitments: [], asks: [] });
+    script = async () => JSON.stringify({ observations: [], report: 'ok', commitments: [], asks: [] });
     deps = { sql: db.sql, gate, now: () => now, knowledgeDir: dir, dataDir, steps: { agentRun: port } as never };
     // Each test starts from no notes.
     await db.sql`DELETE FROM jobs`;
@@ -378,7 +378,7 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
       expect(i.prompt).toContain('Absorb pass on the owner\'s Bear notes');
       const t = transcriptOf(i);
       expect(t).not.toContain('Text of 1.'); // the superseded version is not read
-      return JSON.stringify({ report: 'topics/home.md', commitments: [{ event: v2?.id, side: 'me', text: 'Buy milk', due_text: null }],
+      return JSON.stringify({ observations: [], report: 'topics/home.md', commitments: [{ event: v2?.id, side: 'me', text: 'Buy milk', due_text: null }],
         asks: [{ event: v2?.id, text: 'x' }] });
     };
     // One note per slice (the test's count): the older change first, the job goes back to the queue for the next.
@@ -402,7 +402,7 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
     now = new Date(now.getTime() + NOTE_SETTLE_MS);
     script = async (i) => {
       expect(transcriptOf(i)).toContain('(Read before: this is its current version.');
-      return JSON.stringify({ report: 'ok', commitments: [], asks: [] });
+      return JSON.stringify({ observations: [], report: 'ok', commitments: [], asks: [] });
     };
     expect(await absorbStage(deps, job, null)).toBe('absorbed');
 
@@ -412,7 +412,7 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
       const t = transcriptOf(i);
       expect(t).toContain('· deleted from Bear on');
       expect(t).toContain(`[bear ${ID1}]`);
-      return JSON.stringify({ report: 'removed', commitments: [], asks: [] });
+      return JSON.stringify({ observations: [], report: 'removed', commitments: [], asks: [] });
     };
     const before = runs.length;
     expect(await absorbStage(deps, job, null)).toBe('absorbed');

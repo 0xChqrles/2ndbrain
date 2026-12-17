@@ -20,7 +20,8 @@ the same script.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/0xChqrles/2ndbrain/main/deploy/provision.sh
-sudo sh provision.sh            # --ref <branch>, --repo <url>, or --from <local checkout> on a test VM
+sudo sh provision.sh            # --ref <branch>, --repo <url>, or --from <local checkout> on a test VM;
+                                # --tailscale also installs Tailscale (see "Reach the cockpit over Tailscale")
 ```
 
 Then, as the script prints:
@@ -48,13 +49,15 @@ Then, as the script prints:
    (`sbrain route set <conversation> mute`) or keep the pause on.
    `sudo sbrain route set <conversation> main|project:<name>|mute` routes a conversation to the main agent or a
    project, or stops triaging it (D-326); these rules are instance data, never in the repo.
-2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
-   and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
+2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`
+   (`SBRAIN_COCKPIT_URL` is written by `sudo sbrain cockpit expose`, step 5), and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
    admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after
    `sbrain project add`). Without a forum the private chat with the bot does everything.
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
-5. `sudo sbrain status`
+5. `sudo sbrain status`, then the web cockpit on your phone and laptop: **Reach the cockpit over Tailscale** below
+   (Tailscale, `sudo tailscale up`, HTTPS certificates on, `sudo sbrain cockpit expose`, `sudo systemctl restart
+   sbrain`, `sudo sbrain cockpit pair`).
 6. Optional, the codex lane (a ChatGPT plan, D-303): `sudo sbrain codex login <account>` (a short label such as `main`)
    makes `data/codex/<account>` (mode 0700, its `CODEX_HOME`) and runs `codex login --device-auth` there: open the URL
    it prints and enter the code. Sign in on this host, never by copying a `~/.codex` from another machine (the two
@@ -83,10 +86,13 @@ Then, as the script prints:
    1. **The OAuth client**, in the Google Cloud console (console.cloud.google.com) signed in with that account: create a
       project (for `work`, inside the company's organization); APIs & Services → Library: enable **Gmail API** and
       **Google Calendar API**; Google Auth Platform (the old "OAuth consent screen") → Get started: an app name
-      (`sbrain`), your address; **Audience**: `perso` **External**, then on the Audience page **Publish app** so it is
-      *In production* (a Testing app's refresh tokens die after 7 days, R14; an unverified app for your own use works,
-      Google shows "Google hasn't verified this app" once at login: Advanced → Go to sbrain); `work` **Internal** (no
-      expiry, no verification; only the organization's accounts can use it). Data Access: add the scopes
+      (`sbrain`) and support email. For the one-time Gmail import with an existing **External** app,
+      keep **Testing**, open **Audience → Test users → Add users**, save the personal address, and select
+      `.../auth/gmail.readonly` under **Data Access**. Use `--mail-readonly` at sign-in. Google expires
+      this authorization after seven days [R:[Google Auth Platform](https://support.google.com/cloud/answer/15549945)].
+      For ongoing personal sync, consider **Personal** when setting up a new project for its creator.
+      Existing External apps can finish Branding and publish separately. Use **Internal** for the Workspace
+      project where supported. For the full live Gmail and Calendar integration, add the scopes
       `.../auth/gmail.modify`, `.../auth/gmail.send`, `.../auth/calendar`. **Clients** → Create client → type
       **Desktop app** → Create → Download JSON.
    2. Copy each JSON to the VPS: `/etc/sbrain/creds/google-oauth-client` for `perso`,
@@ -127,7 +133,50 @@ Then, as the script prints:
     after a restore, or a "logged out" alert, log in again. To stop: `sudo sbrain revoke source whatsapp`, then remove
     "sbrain" from Linked devices on the phone. When WhatsApp refuses the client as outdated (alert 2), bump whatsmeow in
     `sbrain/sidecars/whatsapp/go.mod` (`go get go.mau.fi/whatsmeow@latest && go mod tidy`, `go test ./...`) and deploy.
-12. Optional, your location from your iPhone (OwnTracks, D-385, D-386): see **Phone setup** below.
+12. Optional, your location from your iPhone (OwnTracks, D-385, D-386): see **Offline reconstruction (D-399)**
+
+After completing ingestion and routing, keep serve stopped. In the private data directory create
+`rebuild/checks.json` with the Telegram broadcast choice and known-answer questions. For example, a
+synthetic check can use the following file.
+
+```json
+{"broadcasts":false,"questions":[{"question":"Remember Sam?","path":"people/sam.md","expected":["crocuses"],"absent":["tulips"]}]}
+```
+
+For Apple Messages, build sbrain on the Mac and run
+`node sbrain/dist/cli/messages-export.js --count` to inspect coverage. Then use
+`node sbrain/dist/cli/messages-export.js | ssh <vps> sudo -n sbrain history messages`.
+Add `--include-mobile` to the exporter for SMS and RCS. The Mac reads its local history only.
+For mail, use the SSH tunnel above and `sudo sbrain google login <label> --mail-readonly` for each
+mailbox, then register its Gmail source and run `sudo sbrain history gmail <source>`. This sign-in
+supports reading the mailbox only. Both history commands run offline with serve stopped.
+Add `"requiredSources":["apple-messages","perso-mail"]` to the private checks file as appropriate.
+If a required source is missing or mail intake is incomplete, extraction can finish and the command exits
+75 before synthesis. Re-run after import to incorporate new records and reuse matching pages.
+
+Set `"mail":"selective"` in the same file to focus Gmail replay on correspondence and likely durable
+records such as bookings and contracts. Use `"mail":"correspondence"` to omit the exception for those
+records, or `"mail":"all"` (default) to replay every eligible message. Both filters use deterministic
+rules and can miss relevant mail. Inspect `mailCounts` in the status file. The originals remain searchable.
+
+For Instagram, export Messages for all time as JSON and pass all ZIPs together. With serve stopped,
+run `sudo sbrain history instagram '<owner display name>' <zip…> --dry-run` and check outgoing coverage.
+Use the exact participant name from the archive. Run again without `--dry-run` to ingest and route the
+messages. The source is `instagram-export`. Attachments are excluded. [UNVERIFIED] Older archive variants.
+
+Run `sudo sbrain absorb rebuild` on the signed-in Google plan. It verifies a private Git bundle, replays
+the full eligible history and writes `rebuild/status.json` with counts, progress and the candidate location.
+After `pairs`, the `identities` phase compares profiles across sources and the `closeness` phase reviews
+social labels. In the report, `identities.candidates` counts nominated profiles, `identities.reviewed`
+counts profiles with evidence sent for a decision, and `identities.merged` counts files folded into another.
+Inspect the cited reasons under `## Identité` and former titles under `sbrain-alias` in the candidate.
+Rerun the same command after interruption. Successful pages are reusable. An exit code of 0 with phase
+`ready` means the matching profile supplied every expected cue, excluded forbidden cues, kept tested
+bindings and the live base stayed unchanged. Phase `compare` means a check failed. Neither result publishes.
+Review the diff and source citations before any later fast-forward. Normal absorb jobs and the live search
+index remain untouched. Reconcile any pending history jobs before resuming serve.
+
+**Phone setup** below.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -171,6 +220,22 @@ safe.
 | `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
 | `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
+
+**The Knowledge section** (INTERFACE.md §11.1, D-406 to D-411) is part of the web cockpit: with serve running, open
+`/knowledge` on a device paired over Tailscale (**Reach the cockpit over Tailscale**). To browse while the workers are stopped (an offline rebuild, `sbrain absorb run`),
+run the cockpit alone:
+
+```sh
+sudo systemctl stop sbrain          # the two share SBRAIN_WEB_HOST:SBRAIN_WEB_PORT (127.0.0.1:8792)
+sudo sbrain cockpit web             # foreground; Ctrl-C (or SIGTERM) stops it
+sudo systemctl start sbrain         # afterwards
+```
+
+It reads the same `/etc/sbrain/sbrain.env`, the same knowledge repository and data directory, and is reached at the
+same `https://<host>.<tailnet>.ts.net` (the serve mapping points at the port, whichever process holds it), with the
+same paired devices. It runs no orch, proxy, gate MCP, connectors or Telegram. Browsing, history and the recall
+inspector only read, and the inspector's queries roll back. Flags and corrections commit to `knowledge/` as your edits;
+the curator processes them once serve runs again.
 
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table; the knowledge
@@ -241,6 +306,23 @@ Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Ex
 3. `sudo sbrain absorb status`: `import: n rows to route`, then `absorbed n/m`. A later export: the same command with
    the new zips adds only what is new. Delete the zips from the host afterwards.
 
+**Initial and monthly retrospective (D-392)**
+
+1. After registering the historical sources, run `sudo sbrain absorb retrospective --dry-run` to see additional
+   records for memory-only replay. Existing imports and pending archive jobs continue separately.
+2. Run `sudo sbrain absorb retrospective` once. The command queues work and leaves the service state unchanged.
+   With Antigravity configured, extraction uses the Google plan. GPT synthesis uses a signed-in Codex account.
+   To process history separately while serve is stopped, run `sudo sbrain absorb run` (D-393). It holds
+   the serve lock until extraction ends, processes only queued absorb jobs and leaves the retrospective queued.
+   Run after imports have routed their events. The command needs the existing repository, curator and Google
+   sign-in. It respects halt, waits for plan resets and exits with status 1 for unresolved extraction failures.
+3. To complete the queued initial review on Neon while serve remains stopped, run `sudo sbrain absorb review`
+   after extraction finishes. It uses only the signed-in Google plan, with no paid fallback. The report and
+   standing updates are published together. This does not change the monthly model.
+4. `sudo sbrain absorb status` shows review state and coverage. Incomplete history or unresolved failed extraction
+   jobs defer the initial review. The nightly root job resumes after it succeeds. Find the report in
+   `archive/retrospectives/initial.md` and later reviews by month in the same folder.
+
 **Phone setup** (OwnTracks on the iPhone, D-385). The phone posts its position to serve over Tailscale; nothing is
 public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale ip -4` on the VPS, a `100.x.y.z`),
 `<password>` a long random string you choose, `<user>` and `<device>` short ids you choose (letters, digits, `.`, `_`,
@@ -284,18 +366,69 @@ public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale 
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
+## Reach the cockpit over Tailscale
+
+The web cockpit (INTERFACE.md §11.1: Inbox, Threads, Knowledge, Controls) listens on `127.0.0.1:8792` only. Tailscale
+Serve publishes it on your tailnet at `https://<host>.<tailnet>.ts.net`, with a certificate tailscaled fetches and
+renews itself; only devices signed in to your tailnet reach it, and only paired devices see a page (D-200, D-201,
+D-413). `<host>` is the VPS's machine name in the tailnet, `<tailnet>` the tailnet's DNS name (`tailscale status`
+shows both). [UNVERIFIED] end to end on a fresh VPS and tailnet; the commands' Tailscale side is covered with a fake
+`tailscale` CLI.
+
+1. **Install Tailscale** on the VPS: `sudo sh provision.sh --tailscale` (the official package repository,
+   `pkgs.tailscale.com/stable`, Debian or Ubuntu; skipped when `tailscale` is already installed; enables
+   `tailscaled`), or by hand from Tailscale's Linux install page. The script never signs in and changes no firewall.
+2. **Sign in**: `sudo tailscale up`. It prints `To authenticate, visit:` and a URL; open it in any browser, sign in to
+   your tailnet and approve the machine. It returns with `Success.` once the node is up. Headless alternative: an auth
+   key from the admin console, `sudo tailscale up --auth-key=file:<path>`.
+3. **Turn on HTTPS certificates**, once per tailnet: admin console → DNS → MagicDNS on, then HTTPS Certificates →
+   Enable. The tailnet's machine names then appear in the public Certificate Transparency logs (Tailscale's HTTPS
+   documentation).
+4. **Publish**: `sudo sbrain cockpit expose`. It checks that `tailscale` is installed and the node is `Running` (else
+   it prints the command to run), that the tailnet has HTTPS certificates (else it names step 3 and changes nothing),
+   then runs `tailscale serve --bg --https=443 http://127.0.0.1:<SBRAIN_WEB_PORT>` (through sudo; kept across reboots)
+   and writes `SBRAIN_COCKPIT_URL=https://<host>.<tailnet>.ts.net` into `/etc/sbrain/sbrain.env` (every other line, the
+   owner and the mode kept). It prints the URL and the next steps. Running it again changes nothing.
+5. `sudo systemctl restart sbrain`, so serve reads the URL (pairing links, the push subject).
+6. **Pair a device**: `sudo sbrain cockpit pair` prints `https://<host>.<tailnet>.ts.net/pair?code=…`, valid 10
+   minutes, once. On the phone or laptop, with the Tailscale app signed in to the same tailnet and connected, open
+   the link and confirm on the page (opening it pairs nothing; the confirm does). Pair each device with its own link.
+7. On a phone, add it to the home screen (iOS Safari: Share → Add to Home Screen; Android Chrome: menu → Add to home
+   screen), then turn on push in Controls if you want it [UNVERIFIED: iOS delivers web push only to a home-screen app].
+
+`sudo sbrain cockpit devices` lists the paired devices and `sudo sbrain cockpit revoke <id>` cuts one off at once.
+
+**Diagnose**: `sudo sbrain cockpit expose --check` prints whether Tailscale is running, whether the serve mapping is
+present, the URL in `sbrain.env`, and whether they agree; it changes nothing and exits 0 only when all agree.
+`tailscale serve status` shows Tailscale's side. The page does not load: the device is off the tailnet, or serve is
+stopped (`sudo systemctl status sbrain`). A form refused with `cross-origin request refused`: open the cockpit at the URL
+`expose` printed and restart serve after `expose`. Without `SBRAIN_COCKPIT_URL`, `sbrain cockpit pair` prints a
+`http://localhost:8792` link (for an `ssh -L 8792:127.0.0.1:8792` tunnel) and says `sudo sbrain cockpit expose`
+publishes it.
+
+**Remove**: `sudo sbrain cockpit expose --off` removes that one mapping (`tailscale serve --https=443 --set-path=/ off`; without `--set-path` Tailscale drops every handler on 443) and leaves
+`SBRAIN_COCKPIT_URL` in place; it says so. Other mappings (the OwnTracks `--https=8443` one, **Phone setup**) stay.
+Paired devices keep their cookies until revoked.
+
+What is reachable: the cockpit, by devices of your tailnet (and only those its access rules let reach the VPS), and
+nothing else; Funnel (Tailscale's public exposure) is never used, so nothing is on the internet. Serve is answered by
+`tailscaled` on the tailnet address, so no firewall rule is needed [ASSUMPTION]. Tailscale's identity headers are not
+authentication (D-201): the paired-device cookie is.
+
 ## Network
 
 Nothing listens on a public interface:
 - the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
-- the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
+- the web cockpit binds `127.0.0.1:8792`, and `sudo sbrain cockpit expose` publishes it on your tailnet with
+  `tailscale serve` (**Reach the cockpit over Tailscale**);
 - Postgres stays on localhost;
 - the Bear pusher on the Mac comes in over SSH on the tailnet, like you (D-360): nothing new listens;
 - the OwnTracks listener (D-385), when `SBRAIN_OWNTRACKS_LISTEN` is set, binds the VPS's tailnet address, port 8795:
   open it on `tailscale0` only (**Phone setup**, step 1.3).
 
-The script changes no firewall and installs no Tailscale. On the VPS, do this:
-- install Tailscale;
+The script changes no firewall; it installs Tailscale only with `--tailscale`, and never signs in or publishes
+anything. On the VPS, do this:
+- install Tailscale (`provision.sh --tailscale` or by hand) and sign in (`sudo tailscale up`);
 - allow SSH only on `tailscale0` (and, with the phone's location on, `tcp 8795` on `tailscale0`);
 - set nftables to default-deny inbound;
 - turn on unattended security upgrades.

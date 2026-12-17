@@ -112,7 +112,7 @@ export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question'
 
 export const Capture = z.object({
   kind: z.enum(CAPTURE_KINDS),
-  /** A short standalone statement of it, in the conversation's language. */
+  /** A short standalone statement of it, in French (D-404). */
   text: z.string().min(1),
   /** Verbatim spans of the numbered turns that support it (at least one: a claim needs evidence; no upper bound, D-320). */
   quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1) })).min(1),
@@ -145,7 +145,7 @@ export type FollowUp = z.infer<typeof FollowUp>;
 export const RecapOutput = z.object({
   v: z.literal(2),
   captures: z.array(Capture),
-  /** What the conversation was about and where it ended, a few sentences, in the conversation's language. */
+  /** What the conversation was about and where it ended, a few sentences, in French (D-404). */
   summary: z.string(),
   follow_ups: z.array(FollowUp),
   /** What the conversation taught about the owner (how they work, what they want), one statement each. */

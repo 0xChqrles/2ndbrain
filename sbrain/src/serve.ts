@@ -216,6 +216,34 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
   }
 }
 
+// Serve and standalone extraction share the same repository and job leases.
+export async function holdServeLock(sql: Sql, o: Pick<ServeOptions, 'lockWaitMs' | 'lockCheckMs' | 'onLockLost'>, log: Logger) {
+  const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
+  const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+  // The lock watchdog (M4, D-235): a Postgres restart ends the lock's backend, and with it the lock, while this process
+  // keeps running. Checked from the pool: once the backend that took the lock no longer holds it, `onLockLost` runs
+  // (`sbrain serve` stops and exits 75, so systemd restarts it through boot recovery). A failed check (the database is
+  // down) decides nothing; the next one will.
+  let lockLost = false;
+  const lockWatch = setInterval(() => {
+    sql<{ held: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND classid = 0
+                     AND objid = ${SERVE_LOCK_KEY} AND objsubid = 1 AND pid = ${lockPid}) AS held`.then(([r]) => {
+      if (r?.held !== false || lockLost) return;
+      lockLost = true;
+      log.error('the single-instance lock was lost (its database connection ended)', { pid: lockPid });
+      o.onLockLost?.();
+    }, () => undefined);
+  }, o.lockCheckMs ?? 5_000);
+  lockWatch.unref();
+  const unlock = async (): Promise<void> => {
+    clearInterval(lockWatch);
+    await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
+    lock.release();
+  };
+  return unlock;
+}
+
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
@@ -275,29 +303,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   }
   const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
-  const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
-  const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-  // The lock watchdog (M4, D-235): a Postgres restart ends the lock's backend, and with it the lock, while this process
-  // keeps running. Checked from the pool: once the backend that took the lock no longer holds it, `onLockLost` runs
-  // (`sbrain serve` stops and exits 75, so systemd restarts it through boot recovery). A failed check (the database is
-  // down) decides nothing; the next one will.
-  let lockLost = false;
-  const lockWatch = setInterval(() => {
-    sql<{ held: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND classid = 0
-                     AND objid = ${SERVE_LOCK_KEY} AND objsubid = 1 AND pid = ${lockPid}) AS held`.then(([r]) => {
-      if (r?.held !== false || lockLost) return;
-      lockLost = true;
-      log.error('the single-instance lock was lost (its database connection ended)', { pid: lockPid });
-      o.onLockLost?.();
-    }, () => undefined);
-  }, o.lockCheckMs ?? 5_000);
-  lockWatch.unref();
-  const unlock = async (): Promise<void> => {
-    clearInterval(lockWatch);
-    await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
-    lock.release();
-  };
+  const unlock = await holdServeLock(sql, o, log);
   const systemDir = o.systemDir ?? systemDirPath(loadInstanceConfig({}));
   try {
     await recoverOrphans(sql, gate, log, o.mirrorsDir, o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir));
@@ -386,7 +392,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       owntracks = startOwnTracks({ ...o.owntracks, sql, haltSentinel: o.haltSentinel, log, now: clock.now });
     }
     if (o.web) {
-      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log });
+      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log,
+        knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir) });
       log.info('web cockpit listening', { url: web.url, push: web.push !== null });
     }
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
@@ -447,7 +454,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       log, everyMs: o.knowledgeSyncMs ?? SYNC_EVERY_MS });
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker, knowledgeDir,
       ...(o.knowledgeRemote ? { knowledgeCommitted: () => knowledgeSync.request() } : {}),
-      steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
+      steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun,
+        ...(agySteps && picker ? { extract: agySteps } : {}) },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null,
       curatorMs: o.curatorMs ?? null, dataDir: o.dataDir, ...o.orch };
     Object.assign(tools, agentTools(orchDeps, { knowledgeDir }));
@@ -511,7 +519,7 @@ export const main: EntryMain = async (argv) => {
   let models: ReturnType<typeof loadCheckedModels>;
   try {
     models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], stepCodexModels: CODEX_MODELS,
-      missions: { codexModels: CODEX_MODELS }, curator: true });
+      missions: { codexModels: CODEX_MODELS }, retrospective: { codexModels: CODEX_MODELS }, curator: true });
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     return 78;

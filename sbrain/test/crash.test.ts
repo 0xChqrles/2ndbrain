@@ -57,7 +57,7 @@ import { closeSession, openSession } from '../src/gate/gateway.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { enqueue } from '../src/orch/jobs.js';
 import { readParts } from '../src/orch/rollover.js';
-import { COMMITMENT, CURATOR_MEMORY, FOLLOW_UP, FOLLOW_UP_REPLY, HISTORY_ASK, HISTORY_AT, HISTORY_COMMITMENT, HISTORY_FILE, HISTORY_PATH,
+import { COMMITMENT, CURATOR_MEMORY, FOLLOW_UP, FOLLOW_UP_REPLY, HISTORY_ASK, HISTORY_AT, HISTORY_COMMITMENT, HISTORY_FILE,
   HISTORY_TEXT, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK, ROLLING_REPLY, ROLLING_TURNS, T,
   TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -441,7 +441,7 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(await sql`SELECT engine_session_id FROM threads WHERE id = ${rolling?.id ?? null}`).toEqual([{ engine_session_id: null }]);
 
   // History (D-349): Alex's message from before the activation, never Q-read nor handled, absorbed by one run merged
-  // once whatever crashed (the watermark names it); its topic file at HEAD; its commitment and its ask stored once.
+  // once whatever crashed (the watermark names it); its candidate in the merge; its commitment and its ask stored once.
   const [history] = await sql<{ id: string }[]>`SELECT id::text FROM events WHERE text = ${HISTORY_TEXT}`;
   expect(await sql`SELECT stage FROM event_stages WHERE event_id = ${history?.id ?? null} ORDER BY stage`)
     .toEqual([{ stage: 'absorb' }, { stage: 'normalize' }, { stage: 'route' }]);
@@ -452,7 +452,10 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(merges.filter((m) => m.startsWith('absorb '))).toEqual([expect.stringMatching(/^absorb absorb\/sim\/\S+: merge 1 message up to [0-9a-f]{12}$/)]);
   expect((JSON.parse(gitOut('show', 'HEAD:.sbrain/watermarks.json')) as Record<string, { run?: string }>)[absorbRuns[0]?.key ?? '']?.run)
     .toBe(absorbRuns[0]?.ref);
-  expect(gitOut('show', `HEAD:${HISTORY_PATH}`)).toBe(HISTORY_FILE.trim());
+  const absorbed = gitOut('log', '--merges', '--grep=^absorb ', '--format=%H');
+  expect(JSON.parse(gitOut('show', `${absorbed}:.observations/${absorbRuns[0]?.ref}.jsonl`))).toMatchObject({
+    text: HISTORY_FILE.trim(), evidence: [{ id: history?.id }],
+  });
   expect(gitOut('branch', '--list', 'absorb/*')).toBe('');
   expect(await sql`SELECT side, text, source_event::text AS event FROM commitments WHERE source_event IS NOT NULL`)
     .toEqual([{ side: 'them', text: HISTORY_COMMITMENT, event: history?.id }]);

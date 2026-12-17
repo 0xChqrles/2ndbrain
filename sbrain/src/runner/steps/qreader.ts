@@ -26,3 +26,19 @@ export function qreadSchema(c: QReadCandidates): z.ZodType<QReadOutput> {
 export function qreaderStep(event: QReadEvent, candidates: QReadCandidates, system: string = loadCharter('qreader')): StepSpec<QReadOutput> {
   return { agent: 'qreader', route: 'qreader', system, input: { event, candidates }, output: qreadSchema(candidates) };
 }
+
+function withoutThread({ thread: _thread, ...event }: QReadEvent) {
+  return event;
+}
+
+/** One copy of the preceding context, followed by the new items in conversation order. */
+export function burstStep(events: readonly QReadEvent[], candidates: QReadCandidates, system: string) {
+  const output = z.object({ readings: z.array(z.object({ eventId: z.string(), reading: qreadSchema(candidates) })) });
+  return {
+    agent: 'qreader', route: 'qreader',
+    system: system + '\n\nFor a burst, apply the above rules to EACH item in events, in order. The shared thread is context only. '
+      + 'Use earlier items to interpret later ones. Return one {eventId, reading} per input, copying each eventId exactly. '
+      + 'Quote only from that item. Never attribute a later message to an earlier one.',
+    input: { candidates, thread: events[0]?.thread ?? [], events: events.map(withoutThread) }, output,
+  } as const;
+}

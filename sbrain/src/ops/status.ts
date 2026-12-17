@@ -60,8 +60,22 @@ const ago = (d: Date | null, now: Date): string => {
   return `${Math.round(s / 86_400)} d ago`;
 };
 
-/** The one-screen status as lines. `lanes`: the instance's lanes for the Lanes line (absent: the observed ones). */
-export async function statusLines(sql: Sql, now: Date = new Date(), lanes: HeadroomConfig = {}): Promise<string[]> {
+/**
+ * The web cockpit's line (D-413), from the environment only (no tailscale call): the public URL and the local listener,
+ * or what to run when the cockpit is not on the tailnet. `sbrain cockpit expose --check` checks tailscale itself.
+ */
+export function webStatusText(env: NodeJS.ProcessEnv): string {
+  if (env['SBRAIN_WEB'] === 'off') return 'off (SBRAIN_WEB=off)';
+  const local = `${env['SBRAIN_WEB_HOST'] ?? '127.0.0.1'}:${env['SBRAIN_WEB_PORT'] ?? 8792}`;
+  const url = env['SBRAIN_COCKPIT_URL']?.trim().replace(/\/+$/, '') ?? '';
+  return url !== '' ? `${url} -> ${local} (sbrain cockpit expose --check verifies it)`
+    : `${local} only, not on the tailnet (sudo sbrain cockpit expose)`;
+}
+
+/** The one-screen status as lines. `lanes`: the instance's lanes for the Lanes line (absent: the observed ones).
+ * `env`: the service's environment, for the web cockpit's line (absent: no such line). */
+export async function statusLines(sql: Sql, now: Date = new Date(), lanes: HeadroomConfig = {}, env?: NodeJS.ProcessEnv)
+  : Promise<string[]> {
   const lines: string[] = [];
   const running = await serveRunning(sql);
   const [h] = await sql<{ level: string | null; by: string | null; at: Date | null }[]>`
@@ -69,6 +83,7 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
   const level = h?.level ?? 'none';
   lines.push(`serve      ${running ? 'running' : 'NOT RUNNING'}`);
   lines.push(`halt       ${level === 'none' ? 'no' : level === 'soft' ? `paused by ${h?.by} ${ago(h?.at ?? null, now)}` : `HALTED by ${h?.by} ${ago(h?.at ?? null, now)}`}`);
+  if (env) lines.push(`web        ${webStatusText(env)}`);
   const [c] = await sql<{ inbound: number; oldest: Date | null; failed24: number; failed: number }[]>`
     SELECT (SELECT count(*)::int FROM jobs WHERE task = 'inbound' AND status IN ('queued', 'running')) AS inbound,
            (SELECT min(created_at) FROM jobs WHERE task = 'inbound' AND status IN ('queued', 'running')) AS oldest,

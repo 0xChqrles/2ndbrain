@@ -8,8 +8,10 @@
 //                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults, 0034
 //                approvals, 0042 Writer drafts) deletes and wipes, the lessons of the owner's draft reviews about a
 //                forgotten person or copying a fragment go (D-353; 0044 deletes those of a forgotten event's thread),
-//                redactNotes replaces the lines of the knowledge repository's notes that copy a forgotten fragment, and
-//                the commit goes through the commit queue (D-347), in the same transaction, and
+//                redactNotes replaces the lines of the knowledge repository's notes (and of the indexes' "To check"
+//                sections, where the web cockpit's flags go) that copy a forgotten fragment, and the commit goes through
+//                the commit queue (D-347), in the same transaction, the owner's flags and corrections from the web
+//                cockpit (knowledge_feedback, issue #103) lose the texts that show a fragment or name a forgotten id, and
 //                the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
@@ -86,6 +88,8 @@ export interface ForgetCounts {
   notes: number;
   /** Lessons of the owner's draft reviews deleted for a forgotten person or fragment (D-353). */
   send_lessons: number;
+  /** The owner's web flags and corrections (knowledge_feedback, issue #103) whose texts were redacted. */
+  feedback: number;
 }
 
 /** What the gate needs to reach the notes (D-347): the repository and the commit queue (orch fills it; the gate calls no git). */
@@ -107,31 +111,68 @@ function noteFiles(dir: string, rel = ''): string[] {
     return out;
   }
   for (const e of entries) {
-    if (e.name.startsWith('.')) continue;
+    if (e.name.startsWith('.') && e.name !== '.observations') continue;
     const path = rel === '' ? e.name : `${rel}/${e.name}`;
     if (e.isDirectory()) out.push(...noteFiles(dir, path));
-    else if (e.isFile() && path.split('/').slice(0, -1).includes('notes')) out.push(path);
+    else if (e.isFile() && (path.startsWith('journal/') || path.startsWith('relationships/') || path.startsWith('.observations/')
+      || path.startsWith('archive/') || path.split('/').slice(0, -1).includes('notes'))) out.push(path);
   }
   return out;
 }
 
+/** The indexes (MEMORY.md, projects/<slug>/PROJECT.md) whose "## To check" lines are scanned too (issue #103). */
+function indexFiles(dir: string): string[] {
+  const out = existsSync(join(dir, 'MEMORY.md')) ? ['MEMORY.md'] : [];
+  let projects;
+  try {
+    projects = readdirSync(join(dir, 'projects'), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const p of projects) {
+    if (p.isDirectory() && !p.name.startsWith('.') && existsSync(join(dir, 'projects', p.name, 'PROJECT.md'))) {
+      out.push(`projects/${p.name}/PROJECT.md`);
+    }
+  }
+  return out;
+}
+
+/** Whether line `i` of an index lies in its `## To check` section (fences ignored: the indexes have none there). */
+function toCheckLines(lines: readonly string[]): boolean[] {
+  let inside = false;
+  return lines.map((l) => {
+    const h = /^##[ \t]+(.+?)[ \t#]*$/.exec(l);
+    if (h) inside = /^to check$/i.test(h[1]?.trim() ?? '');
+    return inside && !h;
+  });
+}
+
 /**
  * Replaces every line of the notes in `dir` (the working tree) that shows one of `fragments` with `[forgotten]`, as
- * redact_lines does for briefs (D-212): whitespace runs collapsed, lower-cased. Returns the paths changed, relative.
+ * redact_lines does for briefs (D-212): whitespace runs collapsed, lower-cased. In the indexes, only the lines of the
+ * "## To check" section are scanned: the web cockpit's flags copy the owner's words there (issue #103). Returns the
+ * paths changed, relative.
  */
 export function redactNotes(dir: string, fragments: readonly string[]): string[] {
   if (fragments.length === 0 || !existsSync(dir)) return [];
   const changed: string[] = [];
-  for (const path of noteFiles(dir)) {
+  const indexes = new Set(indexFiles(dir));
+  for (const path of [...noteFiles(dir), ...indexes]) {
     const text = readFileSync(join(dir, path), 'utf8');
     let hit = false;
-    const lines = text.split('\n').map((l) => {
+    const raw = text.split('\n');
+    const scanned = indexes.has(path) ? toCheckLines(raw) : null;
+    const lines = raw.map((l, i) => {
+      if (scanned && !scanned[i]) return l;
       const norm = l.replace(/\s+/g, ' ').toLowerCase();
       if (!fragments.some((f) => norm.includes(f))) return l;
       hit = true;
       return FORGOTTEN;
     });
     if (!hit) continue;
+    // The title and endpoint markers alone disclose a connection.
+    if (path.startsWith('relationships/') && (!lines.some((l) => l.startsWith('- [') && l.includes(' · evidence '))
+      || lines.slice(0, 3).includes(FORGOTTEN))) lines.splice(0, lines.length, FORGOTTEN);
     writeFileSync(join(dir, path), lines.join('\n'));
     changed.push(path);
   }
@@ -166,11 +207,11 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       const { files, fragments, ...rest } = r.out;
       // The notes are redacted in the working tree before the transaction commits, so a crash after it never leaves a
       // note unredacted (the fragments are gone with the rows); the commit job is enqueued in it.
-      const notes = opts.notes ? redactNotes(opts.notes.dir, fragments) : [];
+      const notes = opts.notes ? redactNotes(opts.notes.dir, [...fragments, ...sc.s.events]) : [];
       // The search index of knowledge/ is a cache of HEAD (D-336): its sections that copy a fragment go now, and the
       // reindex after the redaction's commit rebuilds them from the redacted files (D-351).
-      if (fragments.length > 0) {
-        await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
+      if (fragments.length > 0 || sc.s.events.length > 0) {
+        await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${[...fragments, ...sc.s.events]}::text[]) f
                  WHERE strpos(lower(regexp_replace(k.text, '\s+', ' ', 'g')), f) > 0)`;
       }
       // The lessons of the owner's draft reviews (D-353): those about a forgotten person, or copying a fragment (the ones
@@ -181,10 +222,25 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
            OR EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
                       WHERE strpos(lower(regexp_replace(concat_ws(' ', l.brief, l.draft_text, l.final_text, l.feedback), '\s+', ' ', 'g')), f) > 0)
         RETURNING l.id`;
+      // The owner's web flags and corrections (issue #103): a text that shows a fragment, or a target that names an id in
+      // the scope, is replaced by `[forgotten]`; the row stays (its kind, status and commit ids are not content).
+      const ids = [...sc.s.events, ...sc.s.versions, ...sc.s.lineages, ...sc.s.people].map((x) => x.toLowerCase());
+      const feedback = await tx`
+        WITH f AS (SELECT id,
+            forget_shows(note, ${fragments}::text[]) AS n, forget_shows(query, ${fragments}::text[]) AS q,
+            forget_shows(target, ${[...fragments, ...ids]}::text[]) AS t
+          FROM knowledge_feedback)
+        UPDATE knowledge_feedback k SET
+          note = CASE WHEN f.n THEN '[forgotten]' ELSE k.note END,
+          query = CASE WHEN f.q THEN '[forgotten]' ELSE k.query END,
+          target = CASE WHEN f.t THEN '[forgotten]' ELSE k.target END
+        FROM f WHERE f.id = k.id AND (f.n OR f.q OR f.t)
+        RETURNING k.id`;
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
-      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length };
+      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, feedback: feedback.length };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
-        payload: { kind: input.kind, target: input.target, invalidated, ...counts } });
+        // Ids, never words: a file pinned before this still cites them, and must not be shown as evidence (D-422).
+        payload: { kind: input.kind, target: input.target, invalidated, ...counts, forgotten: sc.s.events } });
       return { ok: true as const, actionId, invalidated, counts, files };
     });
   } catch (err) {

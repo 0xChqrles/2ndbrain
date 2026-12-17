@@ -58,6 +58,25 @@ export function splitSections(text: string): Section[] {
   return out;
 }
 
+// D-395. Only automatic prompt copies get a short citation. The originating file,
+// search index, memory_get and the forget operation retain the complete provenance.
+export function compactEvidence(body: string): string {
+  return body.replace(/ · evidence ((?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} )+[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?= · state \{|$)/gim,
+    (_, raw: string) => {
+      const [first, ...others] = raw.split(' ');
+      return ' · evidence ' + first + ' (+' + others.length + ' in file)';
+    });
+}
+
+// An explicit Essentials section keeps a detailed history out of routine replies.
+// Full profiles remain available on owner mention, search and explicit reads.
+export function recipientContext(body: string): string {
+  const sections = splitSections(body);
+  const essentials = sections.find((s) => s.heading === 'Essentials');
+  if (!essentials || !essentials.text.includes('\n')) return compactEvidence(body);
+  return compactEvidence(sections.filter((s) => s.section === 0 || s === essentials).map((s) => s.text).join('\n\n'));
+}
+
 /** `project:<slug>` for a file under `projects/<slug>/`, else `main` (MEMORY.md §8.7). */
 export function fileScope(path: string): string {
   const m = PROJECT_RE.exec(path);
@@ -160,9 +179,12 @@ export function knowledgePaths(dir: string, touched: readonly string[]): string[
  * Commits `paths` (relative to `dir`) as they are in the working tree, and only them (MEMORY §8.2, D-342): what other
  * sessions changed or staged stays out of the commit. One commit at a time per repository (in-process). Returns the new
  * commit, or null when none of the paths changed (a re-run after the commit, an edit undone). Another git holding the
- * index defers the job (DeferJobError); any other git failure throws.
+ * index defers the job (DeferJobError); any other git failure throws. `opts.identity`: the author's `-c` arguments, sbrain's
+ * (COMMIT_IDENTITY) by default; the web cockpit's owner corrections pass the owner's, so the curator sees an owner edit
+ * (orch/curator.ts ownerEdits, issue #103).
  */
-export async function commitPaths(dir: string, paths: readonly string[], message: string): Promise<string | null> {
+export async function commitPaths(dir: string, paths: readonly string[], message: string,
+  opts: { identity?: readonly string[] } = {}): Promise<string | null> {
   if (paths.length === 0 || !existsSync(join(dir, '.git'))) return null;
   return serialized(dir, async () => {
     const status = await gitOrThrow(dir, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], 'status');
@@ -171,7 +193,7 @@ export async function commitPaths(dir: string, paths: readonly string[], message
     await gitOrThrow(dir, ['add', '-A', '--', ...changed], 'add');
     const staged = await gitRun(dir, ['diff', '--cached', '--quiet', '--', ...changed]);
     if (staged.code === 0) return null; // the edits put the files back as they were at HEAD
-    await gitOrThrow(dir, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '-m', message, '--only', '--', ...changed], 'commit');
+    await gitOrThrow(dir, [...(opts.identity ?? COMMIT_IDENTITY), 'commit', '-q', '--no-verify', '-m', message, '--only', '--', ...changed], 'commit');
     crashPoint('orch.commit.after_git_commit'); // restart: the job runs again, finds nothing to commit, and reindexes
     return (await gitOrThrow(dir, ['rev-parse', 'HEAD'], 'rev-parse')).toString('utf8').trim();
   });
@@ -276,11 +298,7 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
   if (listed === null) throw new Error('git ls-tree failed');
   const paths = listed.toString('utf8').split('\0').filter((p) => p !== '');
   const blobs = await readBlobs(dir, head, paths.filter(indexable));
-  const rows = [...blobs].flatMap(([path, text]) => {
-    const entity = ENTITY_RE.exec(text.split('\n', 1)[0] ?? '')?.[1]?.toLowerCase() ?? null;
-    return splitSections(text).map((s) => ({ path, section: s.section, heading: s.heading, text: s.text, entity_id: entity,
-      scope: fileScope(path), commit: head, changed_at: new Date(time) }));
-  });
+  const rows = indexRows(blobs, head, time);
   let moved = false;
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('knowledge_index'))`;
@@ -348,5 +366,13 @@ export async function toCheckAtHead(dir: string | null | undefined): Promise<str
       const m = /^\s*[-*]\s+(.+?)\s*$/.exec(l);
       return m?.[1] ? [slug ? `${slug}: ${m[1]}` : m[1]] : [];
     });
+  });
+}
+
+export function indexRows(blobs: Map<string, string>, head: string, time: string) {
+  return [...blobs].flatMap(([path, text]) => {
+    const entity = ENTITY_RE.exec(text.split('\n', 1)[0] ?? '')?.[1]?.toLowerCase() ?? null;
+    return splitSections(text).map((s) => ({ path, section: s.section, heading: s.heading, text: s.text, entity_id: entity,
+      scope: fileScope(path), commit: head, changed_at: new Date(time) }));
   });
 }

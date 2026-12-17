@@ -19,7 +19,13 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
            gate | llmproxy | orch | runner | cockpit | conn <source>   one module alone (development, tests)
            cockpit pair | devices | revoke <id>   pair a phone with the web cockpit (a one-time link, 10 min), list
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
-                            turns it off; expose it with tailscale serve)
+                            turns it off)
+           cockpit expose [--off | --check]   publish the web cockpit on your tailnet: tailscale serve
+                            https://<host>.<tailnet>.ts.net -> 127.0.0.1:8792 and SBRAIN_COCKPIT_URL in
+                            /etc/sbrain/sbrain.env (D-413); --check shows the state, --off removes the mapping
+           cockpit web      the web cockpit alone, without serve's workers: explore memory, its history and the
+                            recall inspector (Knowledge, issue #103) with the autonomous workers stopped. Same
+                            address (SBRAIN_WEB_HOST / SBRAIN_WEB_PORT); stop serve first, they share the port
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            trace <id> [--json] [--full]   one chronological timeline of everything linked to an event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
@@ -95,7 +101,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             events are triaged; scope project:<name> (default: main). gmail and google_calendar:
                             --account is the sign-in's label; owntracks: the phone's <user>/<device> (D-385).
                             source list: every source
-           google login <label> [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
+           google login <label> [--mail-readonly] [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
                             (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
                             opened on any browser, the redirect caught on 127.0.0.1:<port> (8793; an SSH tunnel) or its
                             address pasted; writes SBRAIN_GOOGLE_TOKEN_DIR/<label>.json (0600). status: each sign-in
@@ -107,6 +113,11 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
                             the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
+           history messages | gmail <source> | instagram <owner-name> <zip...>   offline history import
+           absorb rebuild         reconstruct and evaluate a separate knowledge candidate on Neon
+           absorb review          run the queued initial retrospective on Gemini Neon alone
+           absorb run             drain queued archive extraction on the Google plan alone
+           absorb retrospective [--dry-run]   plan a cross-source GPT review after historical extraction (D-392)
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
                             of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
@@ -198,6 +209,8 @@ export const main: EntryMain = async (argv) => {
       return runSourceCommand(command, argv.slice(1));
     case 'absorb':
       return runAbsorbCommand(argv.slice(1));
+    case 'history':
+      return (await import('./history.js')).historyCommand(argv.slice(1));
     case 'bear':
       return runBearCommand(argv.slice(1));
     case 'knowledge':
@@ -663,6 +676,10 @@ async function runAbsorbCommand(argv: readonly string[]): Promise<number> {
   if (argv.length === 0 || argv[0] === 'help') {
     process.stdout.write(`${ABSORB_USAGE}\n`);
     return argv.length === 0 ? 64 : 0;
+  }
+  if (argv.length === 1 && (argv[0] === 'run' || argv[0] === 'review' || argv[0] === 'rebuild')) {
+    const { runExtraction } = await import('./extract.js');
+    return runExtraction(argv[0]);
   }
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');

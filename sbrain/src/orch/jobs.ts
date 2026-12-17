@@ -97,6 +97,8 @@ export type JobHandler = (job: JobContext) => Promise<void>;
 export type Handlers = Readonly<Partial<Record<TaskName, JobHandler>>>;
 
 export interface WorkerOptions {
+  /** Claim only this key for a targeted offline operation. */
+  jobKey?: string;
   handlers: Handlers;
   leaseMs?: number;
   heartbeatMs?: number;
@@ -125,15 +127,17 @@ interface Claimed {
 }
 
 /** Claims the next runnable job among `tasks`, or null. Fails jobs whose last attempt's lease ran out. */
-export async function claimNext(sql: Db, tasks: readonly string[], leaseMs = DEFAULT_LEASE_MS): Promise<Claimed | null> {
+export async function claimNext(sql: Db, tasks: readonly string[], leaseMs = DEFAULT_LEASE_MS, jobKey?: string): Promise<Claimed | null> {
   await sql`
     UPDATE jobs SET status = 'failed', lease_until = NULL, updated_at = now(),
                     last_error = 'lease_expired_on_last_attempt'
-    WHERE status = 'running' AND lease_until < now() AND attempts >= max_attempts`;
+    WHERE status = 'running' AND lease_until < now() AND attempts >= max_attempts
+      AND (${jobKey ?? null}::text IS NULL OR job_key = ${jobKey ?? null})`;
   const [row] = await sql<Claimed[]>`
     WITH next AS (
       SELECT id FROM jobs
       WHERE task = ANY(${[...tasks]}::text[])
+        AND (${jobKey ?? null}::text IS NULL OR job_key = ${jobKey ?? null})
         AND ((status = 'queued' AND run_at <= now()) OR (status = 'running' AND lease_until < now()))
       ORDER BY (task = ANY(${[...OWNER_TASKS]}::text[])) DESC, run_at, id
       LIMIT 1
@@ -198,7 +202,7 @@ async function claimOne(sql: Sql, opts: WorkerOptions): Promise<ClaimedJob | nul
   const all = Object.keys(opts.handlers).filter(isTask);
   const tasks = opts.taskFilter ? await opts.taskFilter(all) : all;
   if (tasks.length === 0) return null;
-  return (await claimNext(sql, tasks, opts.leaseMs ?? DEFAULT_LEASE_MS)) ?? null;
+  return (await claimNext(sql, tasks, opts.leaseMs ?? DEFAULT_LEASE_MS, opts.jobKey)) ?? null;
 }
 
 /** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */

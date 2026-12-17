@@ -51,7 +51,7 @@ import type { Thinking } from './models.js';
 import { defaultRoutes, routeTarget, type RouteTarget } from './routes.js';
 
 /** agy's effort suffix for each route thinking level (agy has no `minimal`). */
-export const AGY_LEVEL: Readonly<Record<Thinking, string>> = { minimal: 'low', low: 'low', medium: 'medium', high: 'high' };
+export const AGY_LEVEL: Readonly<Record<Thinking, string>> = { minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' };
 
 /** The model slug agy runs: `<model>-<level>` (`agy models`). */
 export function agyModel(model: string, thinking: Thinking | undefined): string {

@@ -26,7 +26,7 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
+      ['absorb', 'bulk', 'curator', 'initial_review', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'retrospective', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
@@ -43,6 +43,8 @@ describe('system/models.yaml', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
     for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
+    expect(lanes('absorb')).toEqual(['gemini-plan']);
+    expect(lanes('retrospective')).toEqual(['codex']);
     expect(lanes('writer')).toEqual(['gemini-plan', 'gemini-api']); // the owner's Google plan through agy, then the key (D-354)
     // No Anthropic rung: a message to a person is never written by Claude (D-333).
     expect(models.routes['writer']?.ladder.some((st) => st.provider === 'anthropic')).toBe(false);
@@ -108,6 +110,9 @@ describe('system/models.yaml', () => {
     expect(routeProblems(parseModels(file(rows)), { curator: true })).toEqual(['no route curator']);
     expect(routeProblems(parseModels(file({ ...rows, curator: opus })), { curator: true })).toEqual([]);
     expect(routeProblems(models, { curator: true })).toEqual([]);
+    expect(routeProblems(models, { retrospective: { codexModels: ['gpt-6.2-sol'] } })).toEqual([]);
+    expect(routeProblems(parseModels(file(rows)), { retrospective: { codexModels: [] } }))
+      .toEqual(['route retrospective: no enabled codex rung']);
     // chat and attach run sessions only.
     expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
     // serve runs missions by name on route `mission` (D-305): it must be there, Anthropic with an effort, and its codex

@@ -74,7 +74,7 @@
         },
         "pack": {
           "match": [
-            "priority"
+            "priorit(?:é|aire)"
           ]
         },
         "bot_replies_match": [
@@ -99,7 +99,7 @@
         },
         "pack": {
           "match": [
-            "priority"
+            "priorit(?:é|aire)"
           ]
         }
       }

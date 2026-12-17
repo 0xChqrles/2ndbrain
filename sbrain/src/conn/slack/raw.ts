@@ -51,6 +51,7 @@ export const RawSlack = z.strictObject({
   event_id: z.string().nullable(), // the Events API delivery id; null for history
   message: SlackMessageEvent.or(SlackMessage),
   /** Display names of the message's authors (users.info; D-284 (12)), so orch names a first-seen person. Optional. */
+  user_emails: z.record(z.string(), z.string()).optional(),
   user_names: z.record(z.string(), z.string().min(1).max(200)).optional(),
 });
 export type RawSlack = z.infer<typeof RawSlack>;

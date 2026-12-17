@@ -42,12 +42,14 @@ describe('the curator, pure parts', () => {
     const p = curatorPrompt({ root: 'root', date: '2026-12-01', timeZone: 'Europe/Paris', base: 'a'.repeat(40), watermark: null,
       notes: ['notes/2026-12-01/thread-x.md'], sent: [{ at, connector: 'slack', conversation: 'slack:T:C', text: 'ok, ship it' }] });
     expect(p).toContain('- notes/2026-12-01/thread-x.md');
+    expect(p).toContain('natural French');
     expect(p).toContain('MEMORY.md, people/, topics/ and USER.md');
     expect(p).toContain('"text": "ok, ship it"');
     expect(p).toContain('Never edit SOUL.md');
     const project = curatorPrompt({ root: 'projects/acme', date: '2026-12-01', timeZone: 'UTC', base: 'a'.repeat(40), watermark: 'b'.repeat(40),
       notes: ['projects/acme/notes/2026-12-01/mission-y.md'], sent: [] });
     expect(project).toContain('projects/acme/PROJECT.md');
+    expect(project).toContain('natural French');
     expect(project).not.toContain('STYLE.md');
   });
 

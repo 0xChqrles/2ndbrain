@@ -11,7 +11,7 @@ import type { Lane } from '../core/lanes.js';
 import type { Effort, Provider, Thinking } from './models.js';
 
 /** `judge`: the voice eval's scorer (src/cli/eval/voice.ts, D-351), never run by serve. */
-export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge';
+export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge' | 'curator';
 
 export interface StepSpec<O> {
   agent: StepAgent;
@@ -121,6 +121,13 @@ export function outputJsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 /** The user turn: the input as JSON between markers, plus the validation note on a retry. */
 export function renderPrompt(input: unknown, retryNote: string | null): string {
+  // Preserve the logical input (and its stable-id traversal) for cassettes. On the wire the
+  // conversation prefix precedes the changing item, including its UUID and timestamp.
+  if (input && typeof input === 'object' && 'candidates' in input && 'event' in input
+    && input.event && typeof input.event === 'object' && 'thread' in input.event) {
+    const { thread, ...item } = input.event;
+    input = { candidates: input.candidates, event: { thread, ...item } };
+  }
   const parts = [
     'The input is the JSON document between <input> and </input>.',
     '<input>',

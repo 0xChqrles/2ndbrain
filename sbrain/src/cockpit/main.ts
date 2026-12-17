@@ -1,4 +1,5 @@
-// `sbrain cockpit`: the Telegram cockpit (issue #11, D-121). No LLM. Until `sbrain serve` composes the modules
+// `sbrain cockpit`: the Telegram cockpit (issue #11, D-121); `sbrain cockpit web`, the web cockpit alone (issue #103,
+// src/cockpit/web/cli.ts). No LLM. Until `sbrain serve` composes the modules
 // (D-113), it also runs standalone for development:
 //   SBRAIN_DATABASE_URL=postgres://… SBRAIN_TELEGRAM_OWNER_ID=… sbrain cockpit
 // Bot token: credential `telegram-bot-token` (systemd credentials; in dev SBRAIN_CRED_TELEGRAM_BOT_TOKEN or
@@ -64,6 +65,37 @@ export async function botTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
 }
 
 export const main: EntryMain = async (argv) => {
+  // `sbrain cockpit web`: the web cockpit alone, without serve's workers (issue #103). Role `sbrain_cockpit`: roles are
+  // the pool's application_name (core/db.ts); the migrations grant nothing per role, so it reads and writes what serve's
+  // web cockpit does (knowledge_feedback, claims through the gate's correctClaim).
+  if (argv[0] === 'web' && argv.length === 1) {
+    const { startCockpitWeb } = await import('./web/cli.js');
+    const cfg = loadInstanceConfig();
+    const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_cockpit', max: 5 });
+    let web: Awaited<ReturnType<typeof startCockpitWeb>>;
+    try {
+      web = await startCockpitWeb({ sql, cfg, log });
+    } catch (err) {
+      log.error('web cockpit failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });
+      await sql.end({ timeout: 2 });
+      return 1;
+    }
+    log.info('web cockpit listening (no workers)', { url: web.url, push: web.push !== null, knowledge: cfg.knowledgeDir });
+    await new Promise<void>((resolve) => {
+      process.once('SIGTERM', () => resolve());
+      process.once('SIGINT', () => resolve());
+    });
+    await web.stop();
+    await sql.end({ timeout: 2 });
+    return 0;
+  }
+  // `sbrain cockpit expose [--off | --check]`: the web cockpit on the tailnet (D-413). No database: tailscale and the
+  // environment file only.
+  if (argv[0] === 'expose') {
+    const { runExpose, tailnetDepsFromEnv } = await import('./web/tailnet.js');
+    return runExpose(argv.slice(1), tailnetDepsFromEnv(process.env, { out: (l) => process.stdout.write(`${l}\n`),
+      err: (l) => process.stderr.write(`${l}\n`) }));
+  }
   // `sbrain cockpit pair | devices | revoke <id>`: the web cockpit's devices (M3 #44, D-201).
   if (argv.length > 0) {
     const { isWebCliCommand, runWebCli, WEB_CLI_USAGE } = await import('./web/cli.js');

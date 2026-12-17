@@ -3,7 +3,9 @@
 > How sbrain comes to know the owner's life well enough to read anything in its context, how a wrong reading is
 > contained and corrected, and how tasks move from the daily brief to tickets in Linear.
 >
-> **Status: proposal (2026-12-11), not built.** Nothing here changes the spec until a step of §6 is built; each step
+> **Status (2026-12-12).** D-387 to D-391 implement daily awareness, grouped Q-reads, sleep within the
+> curator, searchable archival, staged synthesis and shared relationship profiles. The proposed replacement of triage with a full reader, weekly pass, structured
+> timeline and Linear integration below remain proposals. Each further step
 > then updates the spec files and adds its `D-xx` rows in the same change (AGENTS.md). The proposed decisions are listed
 > in the appendix as LC-1 to LC-14; they get their `D-` numbers when built (open pull requests hold D-368 to D-371).
 >

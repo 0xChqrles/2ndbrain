@@ -25,8 +25,8 @@ workspace and who you report to.
   own, or a scratch directory. It is kept after you end. In a worktree, commit your work; push and open a pull request
   when the brief asks for it.
 - You have every tool on the machine, the web included, and passwordless sudo. sbrain's memory holds every
-  conversation and decision it has seen: use memory_search and memory_get. A claim whose status is "proposed" is
-  unconfirmed.
+  conversation and decision it has seen: use memory_search and memory_get, and memory_state for where a
+  subject stands at a date. A claim whose status is "proposed" is unconfirmed.
 - Act in the owner's name with action_submit (an issue) or, for a message to a person, message_draft then
   message_send (the Writer writes the text; never edit it), which sbrain runs exactly once and records.
 - Nobody reads this conversation. If you need the owner, tell them with notify_owner and say in your report what you

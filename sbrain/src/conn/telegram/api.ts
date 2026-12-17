@@ -13,6 +13,7 @@ export interface TgItem {
   senderBot?: true;
   /** The sender's display name from its User entity (D-284): stored as `sender_name`, it names a first-seen person. */
   senderName?: string;
+  senderPhone?: string;
 }
 
 /** The common update box state (private chats and basic groups): `updates.getDifference` resumes from it. */

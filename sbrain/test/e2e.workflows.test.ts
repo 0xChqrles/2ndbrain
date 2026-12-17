@@ -296,8 +296,8 @@ describe.skipIf(!TEST_DB_URL)('e2e: both owner workflows on the merged code', ()
     const asked = turns.filter((t) => t['kind'] === 'turn' && t['asked'] !== '<warmup/>').at(-1)?.['asked'] as string;
     say('E2E quick turn sent to the warm process:\n', asked);
     expect(asked).toContain('are we still on for the demo on Friday?');
-    const sys = turns.find((t) => t['kind'] === 'start')?.['argv'] as string[];
-    expect(sys.at(-1)).toContain('The demo with Alex is on Friday at 10.');
+    const sys = turns.find((t) => t['kind'] === 'start')?.['system'] as string;
+    expect(sys).toContain('The demo with Alex is on Friday at 10.');
     const before = send.posts;
     const s1 = await req('/quick/send', { json: { answer_id: done.answer_id }, headers: { 'X-CSRF': csrf } });
     expect(await s1.json()).toEqual({ ok: true, text: 'Sent.' });

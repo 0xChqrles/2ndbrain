@@ -1,15 +1,23 @@
-// The /quick page (D-428, the owner's workflow 2: forward a question in two taps, read the answer aloud in about 5 s).
-// Phone first: one large field at the top for a question typed, pasted or dictated (iOS dictation, an Apple Shortcut
-// opening /quick?q=…&go=1), the project chips, then the latest chat messages, those that ask the owner first
-// (orch/quick.ts latestAsks: SQL only). One tap on a message, or Ask, streams the warm session's answer at once
-// (orch/quick.ts QuickPool), in large type, with the time the first words took; then Copy, Send where the source
-// allows (Slack, Telegram: quickSend, the review card's own path, at most once), a follow-up and Go deeper (the
-// project's Lead in a cockpit thread on it, orch/ownerturn.ts).
+// The /quick page (D-428, D-438; the owner's fast path: pick a project, ask, read the answer aloud in about 5 s; a
+// question received on Slack or WhatsApp, or in person, answered in two taps). Phone first, top to bottom: the project
+// chips (the last one used selected), the model (Opus 5.5 by default, or Fable 5.2), one large field for a question
+// typed, pasted or dictated (iOS dictation, an Apple Shortcut opening /quick?q=…&go=1), then the latest chat messages,
+// those that ask the owner first (orch/quick.ts latestAsks: SQL only). The page's script asks the pool to warm a
+// process for the selected project and model when the page opens, when either changes and when the page comes back
+// into view (POST /quick/warm). One tap on a message, or Ask, streams the warm session's answer (orch/quick.ts
+// QuickPool: every tool, in a worktree of the project, its context preloaded): its tool steps in plain words while it
+// checks, then the answer in large type, with the time from the tap to the first words; then Copy, Send where the
+// source allows (Slack, Telegram: quickSend, the review card's own path, at most once), a follow-up and Go deeper (the
+// project's Lead in a cockpit thread on it, orch/ownerturn.ts). The page posts what it measured (tap to first words,
+// tap to the whole answer) to the answer's run, and shows the median of the latest.
 //
-//   GET  /quick                 the page: never calls the model (a GET only renders; ?q= prefills, ?go=1 makes the
-//                               page's script ask once, so a link prefetcher that runs no script asks nothing)
-//   POST /quick/ask   (JSON)    the answer as an event stream: `delta` {t}, then `done` {answer_id, text, can_send,
-//                               first_ms, total_ms} or `error` {reason, text}; X-CSRF and same-origin like /push/*
+//   GET  /quick                 the page: never calls the model (a GET only renders; ?q= prefills, ?p= and ?m= pick
+//                               the chip and the model, ?go=1 makes the page's script ask once, so a link prefetcher
+//                               that runs no script asks nothing and warms nothing)
+//   POST /quick/ask   (JSON)    the answer as an event stream: `delta` {t}, `step` {t}, then `done` {answer_id, text,
+//                               can_send, first_ms, total_ms} or `error` {reason, text}; X-CSRF and same-origin like /push/*
+//   POST /quick/warm  (JSON)    {project, model}: a warm process for them (QuickPool.prepare), {ok}
+//   POST /quick/timing (JSON)   {answer_id, tap_first_ms, tap_done_ms}: what the page measured, {ok}
 //   POST /quick/send  (JSON)    the owner's Send: {ok, text}
 //   POST /quick       (form)    the same ask without a script: waits for the whole answer and renders it
 //   POST /quick/send  (form)    the same Send without a script: back to /quick with a notice
@@ -28,7 +36,8 @@ import { isHalted, type GateDeps } from '../../gate/gateway.js';
 import type { LanePicker } from '../../llmproxy/picker.js';
 import { noLaneReply, openAppThread, postOwnerMessage } from '../../orch/ownerturn.js';
 import { listProjects } from '../../orch/projects.js';
-import { DEFAULT_QUESTION, latestAsks, QUICK_ROUTE, quickSend, whereOf, type LatestAsk, type QuickAsk, type QuickPool } from '../../orch/quick.js';
+import { DEFAULT_MODEL, DEFAULT_QUESTION, isQuickModel, latestAsks, QUICK_MODELS, QUICK_ROUTE, quickSend, quickTimings, recordPageTiming,
+  whereOf, type LatestAsk, type QuickAsk, type QuickKey, type QuickModel, type QuickPool } from '../../orch/quick.js';
 import { esc, form, plain, when } from './html.js';
 
 /** Whether a Claude lane would take a quick answer now (the picker's read-only pick: SQL, no model). */
@@ -98,7 +107,9 @@ const AskBody = z.object({
   q: z.string().optional().catch(undefined),
   event_id: optionalId,
   follow_up: optionalId,
+  ask_id: optionalId,
   project: z.string().optional().catch(undefined),
+  model: z.string().optional().catch(undefined),
 });
 
 /** A chip's value as the pool takes it: a project name, or null for everything. */
@@ -107,18 +118,57 @@ function chipOf(v: string | null | undefined): string | null {
   return CHIP.test(s) && s !== 'everything' ? s : null;
 }
 
+/** A model choice as the pool takes it: `opus` (the default) or `fable`. */
+function modelOf(v: string | null | undefined): QuickModel {
+  const s = (v ?? '').trim().toLowerCase();
+  return isQuickModel(s) ? s : DEFAULT_MODEL;
+}
+
 function toAsk(raw: unknown): QuickAsk {
   const p = AskBody.safeParse(raw ?? {});
   const b = p.success ? p.data : {}; // not an object: nothing asked (the pool says so)
   const text = (b.q ?? '').trim();
   return { ...(b.event_id ? { eventId: b.event_id.toLowerCase() } : {}), ...(b.follow_up ? { followUpOf: b.follow_up.toLowerCase() } : {}),
-    ...(text !== '' ? { text } : {}), project: chipOf(b.project) };
+    ...(b.ask_id ? { askId: b.ask_id.toLowerCase() } : {}), ...(text !== '' ? { text } : {}), project: chipOf(b.project),
+    model: modelOf(b.model) };
 }
 
 /** A form body as the ask's fields. */
 export function formAsk(body: URLSearchParams): QuickAsk {
   return toAsk({ q: body.get('q') ?? undefined, event_id: body.get('event_id') || undefined,
-    follow_up: body.get('follow_up') || undefined, project: body.get('project') ?? undefined });
+    follow_up: body.get('follow_up') || undefined, ask_id: body.get('ask_id') || undefined, project: body.get('project') ?? undefined,
+    model: body.get('model') ?? undefined });
+}
+
+/** The key the page asks the pool to warm (POST /quick/warm). */
+function toKey(raw: unknown): QuickKey {
+  const b = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return { project: chipOf(typeof b['project'] === 'string' ? b['project'] : null),
+    model: modelOf(typeof b['model'] === 'string' ? b['model'] : null) };
+}
+
+/**
+ * POST /quick/warm: a warm process for the page's project and model (the page opened, either changed, the page came
+ * back into view). Nothing without serve; the pool warms nothing while halted. Waits until it is ready.
+ */
+export async function warmFor(deps: QuickWebDeps, raw: unknown): Promise<{ ok: boolean }> {
+  if (deps.quick === null) return { ok: false };
+  try {
+    await deps.quick.pool.prepare(toKey(raw));
+    return { ok: true };
+  } catch (err) {
+    deps.log?.warn('quick warm failed', { error: err instanceof Error ? err.name : 'Error' });
+    return { ok: false };
+  }
+}
+
+/** POST /quick/timing: what the page measured for an answer, into its run (orch/quick.ts recordPageTiming). */
+export async function pageTiming(deps: QuickWebDeps, raw: unknown): Promise<{ ok: boolean }> {
+  const b = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const id = typeof b['answer_id'] === 'string' ? b['answer_id'].toLowerCase() : '';
+  if (!UUID.test(id)) return { ok: false };
+  return { ok: await recordPageTiming(deps.sql, id, { tapFirstMs: num(b['tap_first_ms']), tapDoneMs: num(b['tap_done_ms']) }) };
 }
 
 /** Why nothing can answer now, before the pool is called (no pool, or halted); null: ask. */
@@ -143,6 +193,8 @@ export interface AnswerView {
   ask: QuickAsk;
   /** "Reply to Sam · Slack DM", or null for a typed question. */
   to: string | null;
+  /** The tool steps it took, in plain words (the no-script ask). */
+  steps?: string[];
 }
 
 interface EventLabel {
@@ -187,7 +239,7 @@ export async function streamAsk(deps: QuickWebDeps, res: ServerResponse, headers
     const a = await deps.quick.pool.ask(toAsk(raw), (t) => {
       first ??= Date.now() - t0;
       event('delta', { t });
-    });
+    }, (s) => event('step', { t: s.text }));
     if (a.ok) event('done', { answer_id: a.answerId, text: a.text, can_send: a.canSend, first_ms: first, total_ms: Date.now() - t0 });
     else event('error', { reason: a.reason, text: a.text });
   } catch (err) {
@@ -208,11 +260,13 @@ export async function answerNow(deps: QuickWebDeps, ask: QuickAsk): Promise<Answ
     return { ...base, ok: false, reason: stop?.reason ?? 'no_serve', text: stop?.text ?? NO_SERVE, totalMs: Date.now() - t0 };
   }
   let first: number | null = null;
+  const steps: string[] = [];
   const a = await deps.quick.pool.ask(ask, () => {
     first ??= Date.now() - t0;
-  });
-  return a.ok ? { ...base, ok: true, reason: null, text: a.text, answerId: a.answerId, canSend: a.canSend, firstMs: first, totalMs: Date.now() - t0 }
-    : { ...base, ok: false, reason: a.reason, text: a.text, firstMs: first, totalMs: Date.now() - t0 };
+  }, (s) => steps.push(s.text));
+  return a.ok ? { ...base, ok: true, reason: null, text: a.text, answerId: a.answerId, canSend: a.canSend, firstMs: first, totalMs: Date.now() - t0,
+    steps }
+    : { ...base, ok: false, reason: a.reason, text: a.text, firstMs: first, totalMs: Date.now() - t0, steps };
 }
 
 /** The owner's Send on an answer: quickSend (its draft, then the review card's Send), as a notice code and its text. */
@@ -298,6 +352,7 @@ function answerPanel(a: AnswerView | null, csrf: string): string {
   const time = a === null ? '' : ok ? `first words ${secs(a.firstMs ?? a.totalMs)} · whole answer ${secs(a.totalMs)}` : '';
   return `<section class="q-answer${a === null ? '' : ok ? ' ok' : ' failed'}" id="q-answer" aria-live="polite"${a === null ? ' hidden' : ''}>
 <p class="label q-for">${esc(a !== null && !ok ? 'Not answered' : a?.to ?? 'Your answer')}</p>
+<ol class="q-steps" aria-label="What it checked"${a?.steps?.length ? '' : ' hidden'}>${(a?.steps ?? []).map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
 <div class="q-text">${ok && a ? plain(a.text) : ''}</div>
 <p class="notice error q-state" role="status"${ok || a === null ? ' hidden' : ''}>${!ok && a ? esc(a.text) : ''}</p>
 <p class="q-time">${esc(time)}</p>
@@ -306,7 +361,7 @@ function answerPanel(a: AnswerView | null, csrf: string): string {
 ${form('/quick/send', csrf, `${hidden('answer_id', a?.answerId)}<button type="submit" class="q-sendb">Send</button>`, `q-send${ok && a?.canSend ? '' : ' off'}`)}
 ${form('/quick/deeper', csrf, `${hidden('answer_id', a?.answerId)}${hidden('q', a?.ask.text)}${hidden('event_id', eventId)}${hidden('project', project)}<button type="submit" class="quiet">Go deeper</button>`, 'q-deeper')}
 </div>
-${form('/quick', csrf, `${hidden('follow_up', a?.answerId)}${hidden('event_id', eventId)}${hidden('project', project)}
+${form('/quick', csrf, `${hidden('follow_up', a?.answerId)}${hidden('event_id', eventId)}${hidden('project', project)}${hidden('model', a?.ask.model ?? DEFAULT_MODEL)}
 <textarea name="q" rows="1" data-grow placeholder="Shorter, say no…" aria-label="Follow-up" enterkeyhint="send" autocapitalize="sentences"></textarea>
 <button type="submit">Again</button>`, 'q-follow')}
 </section>`;
@@ -322,21 +377,33 @@ function row(m: LatestAsk, o: { now: Date; tz: string }): string {
 <span class="q-msg">${esc(m.text)}</span></button></li>`;
 }
 
-/** The /quick page's body (the shell is server.ts's). Reads the list, the chips and the lane: SQL only, no model. */
+/**
+ * The /quick page's body (the shell is server.ts's). Reads the list, the chips, the last key used, the lane and the
+ * page's timings: SQL only, no model, nothing warmed (the script asks for that).
+ */
 export async function quickBody(deps: QuickWebDeps, o: { csrf: string; tz: string; halted: boolean; q: string; project: string | null;
-  go: boolean; offset: number; answer: AnswerView | null }): Promise<string> {
+  model?: string | null; go: boolean; offset: number; answer: AnswerView | null }): Promise<string> {
   const offset = Math.max(0, Math.floor(o.offset));
-  const [asks, projects, lane] = await Promise.all([
+  const [asks, projects, lane, lastKey, timing] = await Promise.all([
     latestAsks(deps.sql, { limit: PAGE + 1, offset, exclude: deps.quick?.exclude ?? [] }),
     listProjects(deps.sql),
     deps.quick?.lane && !o.halted ? deps.quick.lane().catch(() => null) : Promise.resolve(null),
+    deps.quick ? deps.quick.pool.last().catch(() => null) : Promise.resolve(null),
+    quickTimings(deps.sql).catch(() => null),
   ]);
   const more = asks.length > PAGE;
   const list = asks.slice(0, PAGE);
-  const project = o.answer?.ask.project ?? o.project;
-  const names = projects.filter((p) => p.repo !== null && CHIP.test(p.name)).map((p) => p.name);
+  const names = projects.filter((p) => CHIP.test(p.name)).map((p) => p.name);
+  // The chip: the answer's, else the address's, else the last one used (when it is still a project).
+  const asked = o.answer?.ask.project ?? (o.project !== null ? chipOf(o.project) : undefined);
+  const project = asked !== undefined ? asked : lastKey?.project !== null && lastKey?.project !== undefined && names.includes(lastKey.project)
+    ? lastKey.project : null;
+  const model = o.answer?.ask.model ?? (o.model ? modelOf(o.model) : lastKey?.model ?? DEFAULT_MODEL);
   const chips = [['', 'Everything'], ...names.map((n) => [n, n])].map(([v, label]) =>
     `<label class="q-chip"><input type="radio" name="project" value="${esc(v ?? '')}"${(project ?? '') === v ? ' checked' : ''}><span>${esc(label ?? '')}</span></label>`)
+    .join('');
+  const models = (Object.keys(QUICK_MODELS) as QuickModel[]).map((m) =>
+    `<label class="q-model"><input type="radio" name="model" value="${m}"${m === model ? ' checked' : ''}><span>${esc(QUICK_MODELS[m].label)}</span></label>`)
     .join('');
   const state = deps.quick === null ? NO_SERVE : o.halted ? HALTED
     : lane !== null && !lane.open ? `No Claude lane is open: ${noLaneReply(lane.until, o.tz)}` : null;
@@ -345,13 +412,18 @@ export async function quickBody(deps: QuickWebDeps, o: { csrf: string; tz: strin
   const others = list.filter((m) => !m.asksYou);
   const rowOpts = { now, tz: o.tz };
   const q = o.answer?.ask.followUpOf ? o.q : o.answer?.ask.text ?? o.q;
+  const measured = timing !== null && timing.n > 0 && timing.median !== null
+    ? `<p class="meta q-measured">Tap to first words: ${secs(timing.median)} median${timing.n > 1 && timing.p90 !== null ? `, ${secs(timing.p90)} at worst for 9 in 10` : ''}, over the last ${timing.n} answer${timing.n === 1 ? '' : 's'}.</p>`
+    : '';
   return `<div class="quick">
 ${state === null ? '' : `<p class="notice error q-down" role="status">${esc(state)}</p>`}
 <form method="post" action="/quick" class="q-ask" id="q-ask"${o.go ? ' data-go="1"' : ''}>${hidden('_csrf', o.csrf)}
+<div class="q-chips" role="radiogroup" aria-label="Project">${chips}</div>
+<div class="q-models" role="radiogroup" aria-label="Model">${models}</div>
 <label class="label" for="q-field">Ask</label>
 <textarea id="q-field" name="q" class="q-field" rows="3" data-grow autofocus enterkeyhint="send" autocapitalize="sentences" autocomplete="off"
  placeholder="Type, paste or dictate what you were asked">${esc(q)}</textarea>
-<div class="q-bar"><div class="q-chips" role="radiogroup" aria-label="Project">${chips}</div><button type="submit" class="primary q-go">Ask</button></div></form>
+<div class="q-bar"><button type="submit" class="primary q-go">Ask</button></div></form>
 ${answerPanel(o.answer, o.csrf)}
 ${list.length === 0 ? `<div class="item empty"><strong>No message yet.</strong>Slack, Telegram and WhatsApp messages show up here, those that ask you first.</div>` : ''}
 ${list.length > 0 ? '<p class="meta q-hint">Tap a message to answer it. What you typed above goes with it.</p>' : ''}
@@ -359,6 +431,7 @@ ${asking.length > 0 ? `<h2>Asking you <span class="n">${asking.length}</span></h
 ${others.length > 0 ? `<h2>Latest <span class="meta">${others.length}</span></h2><ul class="q-list">${others.map((m) => row(m, rowOpts)).join('\n')}</ul>` : ''}
 ${more || offset > 0 ? `<p class="buttons">${offset > 0 ? `<a href="/quick${offset - PAGE > 0 ? `?offset=${offset - PAGE}` : ''}">Newer</a>` : ''}${
   more ? `<a href="/quick?offset=${offset + PAGE}">Older</a>` : ''}</p>` : ''}
+${measured}
 </div>`;
 }
 
@@ -371,8 +444,24 @@ export const QUICK_CSS = `
 .quick { max-width: 40rem; }
 .quick .q-ask { margin: 0 0 1.2rem; }
 .q-field { min-height: 6.5rem; max-height: 45vh; padding: .85rem .95rem; font: 400 1.25rem/1.45 var(--sans); border-radius: 4px; }
-.q-bar { display: flex; align-items: flex-start; gap: .6rem; margin-top: .6rem; }
-.q-chips { display: flex; flex-wrap: wrap; gap: .4rem; flex: 1; min-width: 0; }
+.q-bar { display: flex; justify-content: flex-end; gap: .6rem; margin-top: .6rem; }
+.q-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .6rem; }
+.q-models { display: inline-flex; margin: 0 0 .9rem; border: 1px solid var(--line-2); border-radius: 999px; overflow: hidden; }
+.q-model { position: relative; display: inline-flex; }
+.q-model input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.q-model span { display: inline-flex; align-items: center; min-height: 2.5rem; padding: 0 .9rem; font: 500 .82rem/1 var(--sans);
+  color: var(--fg-3); cursor: pointer; user-select: none; -webkit-user-select: none; }
+.q-model + .q-model span { border-left: 1px solid var(--line-2); }
+.q-model input:checked + span { color: var(--fg); background: var(--bg-2); }
+.q-model input:focus-visible + span { outline: 1px solid var(--accent); outline-offset: -2px; }
+.q-steps { list-style: none; margin: 0 0 .7rem; padding: 0; font: 400 .88rem/1.45 var(--sans); color: var(--fg-3); }
+.q-steps[hidden] { display: none; }
+.q-steps li { position: relative; padding-left: 1rem; overflow-wrap: anywhere; }
+.q-steps li::before { content: "·"; position: absolute; left: .2rem; color: var(--fg-3); }
+.q-steps li.q-said { padding-left: 0; margin-bottom: .2rem; color: var(--fg-2); font-size: .95rem; }
+.q-steps li.q-said::before { content: none; }
+.q-answer.busy .q-steps li:last-child:not(.q-said) { color: var(--fg-2); }
+.q-measured { margin-top: 1.4rem; }
 .q-chip { position: relative; display: inline-flex; }
 .q-chip input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .q-chip span { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 .85rem; border: 1px solid var(--line-2);
@@ -416,15 +505,19 @@ export const QUICK_CSS = `
 .q-where { font: 400 .86rem/1.3 var(--sans); color: var(--fg-3); }
 .q-msg { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font: 400 1rem/1.5 var(--serif);
   color: var(--fg-2); overflow-wrap: anywhere; }
-@media (max-width: 40rem) { .q-bar { flex-direction: column; align-items: stretch; } .q-go { width: 100%; } .q-text { font-size: 1.4rem; } }
+@media (max-width: 40rem) { .q-bar { flex-direction: column; align-items: stretch; } .q-go { width: 100%; } .q-text { font-size: 1.4rem; }
+  .q-chips { flex-wrap: nowrap; overflow-x: auto; margin-right: -1rem; padding-right: 1rem; scrollbar-width: none; }
+  .q-chips::-webkit-scrollbar { display: none; } .q-chip { flex: none; } }
 @media (max-width: 63.99rem) { .q-answer.ok .q-actions { bottom: calc(var(--tabs) + env(safe-area-inset-bottom)); } }
 `;
 
 /**
- * The page's script, appended to the cockpit's one script (assets.ts): the ask streamed over fetch (the event stream
- * read from the response body, written with textContent only), the time to the first words, Copy, Send over fetch, the
- * follow-up, ?go=1 (asks once, then the address loses it so a reload asks nothing), Enter to ask, and the question kept
- * in the device's storage until it is answered.
+ * The page's script, appended to the cockpit's one script (assets.ts): the warm-up of the selected project and model
+ * (on load, on a change, when the page comes back into view), the ask streamed over fetch (the event stream read from
+ * the response body, written with textContent only) with its tool steps, the time from the tap to the first words
+ * (posted to the answer's run), Copy, Send over fetch, the follow-up, ?go=1 (asks once, then the address loses it so a
+ * reload asks nothing), Enter to ask, and the question kept in the device's storage until it is answered. Each ask
+ * carries an id of its own (the question's id, orch/quick.ts): a follow-up is a new one.
  */
 export const QUICK_JS = `(function () {
   var ask = document.querySelector('form.q-ask');
@@ -435,6 +528,7 @@ export const QUICK_JS = `(function () {
   var UNREACHABLE = 'sbrain is not reachable: serve may not be running, or this device is offline. Your question stays in the field; ask again.';
   var field = ask.querySelector('textarea[name="q"]');
   var text = panel.querySelector('.q-text'), state = panel.querySelector('.q-state'), time = panel.querySelector('.q-time');
+  var steps = panel.querySelector('.q-steps');
   var who = panel.querySelector('.q-for'), sendForm = panel.querySelector('form.q-send'), follow = panel.querySelector('form.q-follow');
   var deeper = panel.querySelector('form.q-deeper');
   var ctl = null, run = 0, last = null;
@@ -443,9 +537,29 @@ export const QUICK_JS = `(function () {
   try { var kept = localStorage.getItem(KEY); if (kept && !field.value) field.value = kept; } catch (e) {}
   field.addEventListener('input', function () { store(field.value); });
   function secs(ms) { return (ms / 1000).toFixed(1) + '\\u00a0s'; }
-  function chip() { var c = ask.querySelector('input[name="project"]:checked'); return c ? c.value : ''; }
+  function now() { return window.performance && performance.now ? performance.now() : Date.now(); }
+  function newId() { try { return crypto.randomUUID(); } catch (e) { return undefined; } }
+  function radio(name) { var c = ask.querySelector('input[name="' + name + '"]:checked'); return c ? c.value : ''; }
+  function chip() { return radio('project'); }
+  function model() { return radio('model') || 'opus'; }
+  function post(path, body) {
+    return fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token() },
+      body: JSON.stringify(body) });
+  }
+  // A warm process for what is selected: the page opened, the chip or the model changed, the page came back into view.
+  var warmed = '';
+  function warm(force) {
+    var k = chip() + '|' + model();
+    if (!force && k === warmed) return;
+    warmed = k;
+    post('/quick/warm', { project: chip(), model: model() }).catch(function () {});
+  }
+  ask.addEventListener('change', function (e) { if (e.target && (e.target.name === 'project' || e.target.name === 'model')) warm(false); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') warm(true); });
   function set(f, name, v) { var i = f && f.querySelector('input[name="' + name + '"]'); if (i) i.value = v || ''; }
   function say(t, cls) { state.textContent = t || ''; state.hidden = !t; state.className = 'notice ' + (cls || 'error') + ' q-state'; }
+  function clearSteps() { while (steps.firstChild) steps.removeChild(steps.firstChild); steps.hidden = true; }
+  function addStep(t, cls) { var li = document.createElement('li'); if (cls) li.className = cls; li.textContent = t; steps.appendChild(li); steps.hidden = false; }
   // back: the answer shown before a follow-up; when the follow-up fails, it comes back with its actions and the
   // follow-up box (its text still there), and the error under it.
   function fail(t, back) {
@@ -453,36 +567,45 @@ export const QUICK_JS = `(function () {
     else { panel.className = 'q-answer failed'; who.textContent = 'Not answered'; }
     say(t || UNREACHABLE);
   }
-  function start(payload, label, back) {
+  function start(payload, label, back, tap) {
     function failed(t) { fail(t, back); }
     if (ctl) ctl.abort();
     var mine = ++run;
     ctl = window.AbortController ? new AbortController() : null;
+    payload.ask_id = newId();
+    payload.model = payload.model || model();
     panel.hidden = false; panel.className = 'q-answer busy';
-    who.textContent = label; text.textContent = ''; time.textContent = ''; say('');
+    who.textContent = label; text.textContent = ''; time.textContent = ''; say(''); clearSteps();
     var b = sendForm.querySelector('button'); b.disabled = false; b.textContent = 'Send';
     panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    var t0 = Date.now(), first = null, got = '', ended = false;
+    var t0 = typeof tap === 'number' ? tap : now(), first = null, got = '', ended = false;
     function handle(block) {
       var ev = 'message', data = '';
       block.split('\\n').forEach(function (l) { if (l.indexOf('event: ') === 0) ev = l.slice(7); else if (l.indexOf('data: ') === 0) data += l.slice(6); });
       var d; try { d = JSON.parse(data || '{}'); } catch (x) { return; }
       if (ev === 'delta') {
-        if (first === null) { first = Date.now() - t0; time.textContent = 'first words ' + secs(first); }
+        if (first === null) { first = now() - t0; time.textContent = 'first words ' + secs(first) + ' from your tap'; }
         got += d.t || ''; text.textContent = got;
+      } else if (ev === 'step') {
+        // What it said before checking moves up with the steps; the answer comes after them.
+        if (got.trim()) addStep(got.trim(), 'q-said');
+        got = ''; text.textContent = '';
+        addStep(d.t || 'Checking');
       } else if (ev === 'done') {
         ended = true;
-        var total = Date.now() - t0;
+        var total = now() - t0;
         text.textContent = d.text || got;
         panel.className = 'q-answer ok';
-        time.textContent = 'first words ' + secs(first === null ? total : first) + ' · whole answer ' + secs(total);
-        last = { id: d.answer_id, event_id: payload.event_id || '', project: payload.project || '', q: payload.q || '' };
+        time.textContent = 'first words ' + secs(first === null ? total : first) + ' from your tap · whole answer ' + secs(total);
+        last = { id: d.answer_id, event_id: payload.event_id || '', project: payload.project || '', model: payload.model, q: payload.q || '' };
         set(sendForm, 'answer_id', d.answer_id); sendForm.classList.toggle('off', !d.can_send);
         set(deeper, 'answer_id', d.answer_id); set(deeper, 'q', payload.follow_up ? '' : payload.q); set(deeper, 'event_id', last.event_id);
         set(deeper, 'project', last.project);
         set(follow, 'follow_up', d.answer_id); set(follow, 'event_id', last.event_id); set(follow, 'project', last.project);
+        set(follow, 'model', last.model);
         if (!payload.follow_up && payload.q) store('');
         if (payload.follow_up) { var fa = follow.querySelector('textarea'); if (fa.value.trim() === (payload.q || '')) fa.value = ''; }
+        post('/quick/timing', { answer_id: d.answer_id, tap_first_ms: first === null ? total : first, tap_done_ms: total }).catch(function () {});
       } else if (ev === 'error') { ended = true; failed(d.text); }
     }
     fetch('/quick/ask', { method: 'POST', credentials: 'same-origin', signal: ctl ? ctl.signal : undefined,
@@ -504,27 +627,28 @@ export const QUICK_JS = `(function () {
       return pump();
     }).catch(function (e) { if (mine === run) failed(e && e.said ? e.said : UNREACHABLE); });
   }
-  function askField() {
+  function askField(tap) {
     var q = field.value.trim();
     if (!q) { field.focus(); return; }
     store(field.value);
-    start({ q: q, project: chip() }, 'Your answer');
+    start({ q: q, project: chip() }, 'Your answer', undefined, tap);
   }
   // A tapped message, with what is typed in the field as the owner's instruction (none: their reply is asked for).
-  function pick(btn) {
+  function pick(btn, tap) {
     var q = field.value.trim();
     if (q) store(field.value);
     start({ event_id: btn.value, q: q || undefined, project: chip() },
-      'Reply to ' + btn.getAttribute('data-who') + ' · ' + btn.getAttribute('data-where'));
+      'Reply to ' + btn.getAttribute('data-who') + ' · ' + btn.getAttribute('data-where'), undefined, tap);
   }
-  var picked = null; // the row tapped, for browsers without SubmitEvent.submitter
-  document.addEventListener('click', function (e) { picked = e.target.closest ? e.target.closest('.q-row') : null; }, true);
+  var picked = null, tapped = null; // the row tapped and when, for browsers without SubmitEvent.submitter
+  document.addEventListener('click', function (e) { picked = e.target.closest ? e.target.closest('.q-row') : null; tapped = now(); }, true);
   document.addEventListener('submit', function (e) {
     var f = e.target;
+    var tap = tapped !== null && now() - tapped < 1000 ? tapped : now(); tapped = null;
     if (f === ask) {
       e.preventDefault();
       var b = e.submitter || picked; picked = null;
-      if (b && b.classList && b.classList.contains('q-row')) pick(b); else askField();
+      if (b && b.classList && b.classList.contains('q-row')) pick(b, tap); else askField(tap);
       return;
     }
     if (f === follow) {
@@ -534,8 +658,8 @@ export const QUICK_JS = `(function () {
       if (!id) return;
       // Its box is emptied only once the answer is done: a failed follow-up keeps what was typed.
       start({ follow_up: id, q: more, event_id: follow.querySelector('input[name="event_id"]').value,
-        project: follow.querySelector('input[name="project"]').value }, who.textContent,
-        { who: who.textContent, text: text.textContent, time: time.textContent });
+        project: follow.querySelector('input[name="project"]').value, model: follow.querySelector('input[name="model"]').value }, who.textContent,
+        { who: who.textContent, text: text.textContent, time: time.textContent }, tap);
       return;
     }
     if (f === sendForm) {
@@ -543,15 +667,14 @@ export const QUICK_JS = `(function () {
       var sb = sendForm.querySelector('button');
       if (sb.disabled) return;
       sb.disabled = true; sb.textContent = 'Sending…';
-      fetch('/quick/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF': token() },
-        body: JSON.stringify({ answer_id: sendForm.querySelector('input[name="answer_id"]').value }) })
+      post('/quick/send', { answer_id: sendForm.querySelector('input[name="answer_id"]').value })
         .then(function (r) { if (!r.ok) throw r; return r.json(); })
         .then(function (d) { say(d.text, d.ok ? 'ok' : 'error'); sb.textContent = d.ok ? 'Sent' : 'Send'; sb.disabled = !!d.ok; })
         .catch(function () { say(UNREACHABLE); sb.textContent = 'Send'; sb.disabled = false; });
     }
   });
   field.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) { e.preventDefault(); askField(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) { e.preventDefault(); askField(now()); }
   });
   panel.querySelector('.q-copy').addEventListener('click', function () {
     var b = this, t = text.textContent;
@@ -560,9 +683,10 @@ export const QUICK_JS = `(function () {
     else { var r = document.createRange(); r.selectNodeContents(text); var s = getSelection(); s.removeAllRanges(); s.addRange(r);
       try { document.execCommand('copy'); done(); } catch (x) { say('Copy failed: select the text.'); } }
   });
+  warm(true);
   if (ask.getAttribute('data-go') === '1') {
     history.replaceState(null, '', location.pathname);
-    if (field.value.trim()) askField();
+    if (field.value.trim()) askField(now());
   }
 })();
 `;

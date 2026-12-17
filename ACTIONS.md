@@ -40,7 +40,9 @@ the schema and availability, and queues the action in the outbox at once (`autho
 D-277 and D-278:* `idem` is scoped to the calling activation, not to the agent: the gate derives the action's key from
 the agent, the activation (the run's trigger; for a consult callee, the caller's activation, the callee and the
 question; else the session), the tool and the call (`idem`, else the arguments). A crashed activation's re-run finds
-its first action; the same `idem` in another owner turn is another action. *Amended by D-334:* a message to a person
+its first action; the same `idem` in another owner turn is another action. *Amended by D-439:* a Claude Code session
+plugged into sbrain (`sbrain mcp`) names its activation on each request (`x-sbrain-activation`: the session and the owner's
+message, recorded by its UserPromptSubmit hook), so one long conversation is one activation per owner message. *Amended by D-334:* a message to a person
 (`chat.send`, `slack.message.send`, `slack.message.reply`, `telegram.message.send`) is never submitted with
 `action_submit`, which refuses those four types (`use_message_send`); the agent asks the Writer for the text
 (`message_draft`) and sends that draft with `message_send` (§9.3). `slack.reaction.add` stays on `action_submit`.
@@ -157,7 +159,8 @@ Every Edit (the Writer's draft and the owner's text), Redo (the feedback) and Dr
 exported and imported, forgotten with its event, thread, person or fragments; the knowledge curator reads the day's
 rows (§8.5).
 
-*Quick answers, the one other writer (D-428, amends D-333).* On `/quick` (INTERFACE §11.1) a warm, tool-less Claude
+*Quick answers, the one other writer (D-428, amends D-333; the session has every tool since D-438, and sends nothing
+itself unless the owner's words ask it to).* On `/quick` (INTERFACE §11.1) a warm, tool-less Claude
 session writes what the owner would say, in their voice, from the message, its conversation, the asker's profile and
 the owner's memory files. It reaches a person only through the owner's Send tap on that answer: `gate/quickdraft.ts`
 stores it as a `message_drafts` row (review `waiting`, activation `quick:<run id>`, one draft per answer, the model's
@@ -308,9 +311,14 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   child is registered the same way (D-301), and the drill also runs one mid-turn whose tool child is in a session of
   its own (`setsid`): reached through the tree while its parent lives, dead about 60 ms after the sentinel.
 
-- *As built (usable MVP, D-428, D-434):* the quick answers' warm `claude -p` processes lead their own process groups
-  and are registered as trees, so a halt kills them within the second without the DB; the pool reads the sentinel
-  before every spawn, so nothing respawns under a halt. A Knowledge conversation's reading (D-435) runs agy, whose
+- *As built (usable MVP, D-428, D-434, D-438):* the quick answers' warm `claude -p` processes lead their own process groups
+  and are registered as trees, so a halt kills them, and whatever their tools started, within the second without the
+  DB; the pool reads the sentinel before every spawn, so nothing respawns under a halt, and nothing warms while halted
+  (the page's warm-up asks find the sentinel). *D-439:* a connected project's Remote Control server
+  (`sbrain remote <project>`, a supervisor outside serve) leads its own process group and is killed as a tree, its
+  sessions, their tools and their `sbrain mcp` bridges with it, within its own sentinel watch's 250 ms poll, without the
+  DB; it starts nothing while the sentinel is there and starts again after a resume. Under a halt the context hook
+  writes nothing and the bridge's tools answer `halted` (the gate's check). A Knowledge conversation's reading (D-435) runs agy, whose
   child is registered the same way. The owner's Stop on a running turn is not a halt: it aborts
   that turn only (its session's tree is killed, its run ends with error `stopped`, the job ends done and is never run
   again), and everything else keeps running.

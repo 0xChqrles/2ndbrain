@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { killAll } from '../src/core/children.js';
-import { createWarmSpawn, userLine, warmArgs, warmFailure, type WarmEngine } from '../src/harness/warm.js';
+import { createWarmSpawn, userLine, warmArgs, warmFailure, warmToolArgs, type WarmEngine, type WarmStep } from '../src/harness/warm.js';
 import { StepError } from '../src/runner/engine.js';
 
 const FAKE = fileURLToPath(new URL('./support/fake-claude-stream.mjs', import.meta.url));
@@ -20,18 +20,18 @@ const TOKEN = 'G'.repeat(43);
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-warm-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const spawnWarm = (env: Record<string, string> = {}, o: { idleMs?: number; command?: string[] } = {}) => createWarmSpawn({
+const spawnWarm = (env: Record<string, string> = {}, o: { idleMs?: number; command?: string[]; session?: { cwd: string; mcpUrl: string } } = {}) => createWarmSpawn({
   proxyUrl: 'http://127.0.0.1:8790', command: o.command ?? [process.execPath, FAKE], extraEnv: env,
   ...(o.idleMs !== undefined ? { idleMs: o.idleMs } : {}),
   credentials: { 'claude-a': { kind: 'oauth', token: A }, 'claude-b': { kind: 'oauth', token: B }, 'claude-api': { kind: 'apikey', key: KEY } },
 })({ systemPrompt: 'You answer as the owner.', lane: 'claude-b', model: 'claude-opus-5-5', effort: 'medium',
-  gateSession: '0190e7a0-0000-7000-8000-0000000000aa', gateToken: TOKEN });
+  gateSession: '0190e7a0-0000-7000-8000-0000000000aa', gateToken: TOKEN, ...(o.session ? { session: o.session } : {}) });
 
 const open: WarmEngine[] = [];
 afterEach(async () => {
   for (const w of open.splice(0)) await w.close();
 });
-async function warm(env: Record<string, string> = {}, o: { idleMs?: number } = {}): Promise<WarmEngine> {
+async function warm(env: Record<string, string> = {}, o: { idleMs?: number; session?: { cwd: string; mcpUrl: string } } = {}): Promise<WarmEngine> {
   const w = await spawnWarm(env, o);
   open.push(w);
   return w;
@@ -153,6 +153,49 @@ describe('warm Claude process (D-428)', () => {
     expect(r.env['CLAUDE_CONFIG_DIR']).toBe(join(r.env['HOME'] ?? '', '.claude'));
     expect(r.cwd).toMatch(/sbrain-warm-[^/]+\/cwd$/);
     expect(userLine('hi')).toBe('{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}\n');
+  });
+
+  it('with every tool (D-438): the Lead sessions\' launch in the given working copy, the prompt appended from a file, the token off argv', async () => {
+    const record = join(scratch, 'tools.json');
+    const cwd = realpathSync(mkdtempSync(join(scratch, 'worktree-')));
+    const w = await warm({ FAKE_STREAM_RECORD: record }, { session: { cwd, mcpUrl: 'http://127.0.0.1:8791/mcp' } });
+    await w.turn('q', () => {});
+    const r = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string>; cwd: string };
+    const file = r.argv[r.argv.indexOf('--append-system-prompt-file') + 1] ?? '';
+    expect(r.argv).toEqual(warmToolArgs('claude-opus-5-5', 'medium', 'http://127.0.0.1:8791/mcp', file));
+    expect(r.argv).toEqual(expect.arrayContaining(['--permission-mode', 'bypassPermissions', '--setting-sources', 'user,project,local',
+      '--no-session-persistence']));
+    expect(r.argv).not.toContain('--tools');
+    expect(r.argv).not.toContain('--bare');
+    expect(r.argv).not.toContain('--system-prompt');
+    expect(readFileSync(file, 'utf8')).toBe('You answer as the owner.');
+    const mcp = JSON.parse(r.argv[r.argv.indexOf('--mcp-config') + 1] ?? '{}') as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+    expect(mcp.mcpServers['sbrain']).toEqual({ type: 'http', url: 'http://127.0.0.1:8791/mcp', headers: { Authorization: 'Bearer ${SBRAIN_SESSION_TOKEN}' } });
+    for (const secret of [TOKEN, A, B, KEY]) expect(r.argv.join(' ')).not.toContain(secret);
+    expect(r.cwd).toBe(cwd);
+    expect(r.env['HOME']).toBe(process.env['HOME']); // the owner's settings, skills and hooks apply
+    expect(r.env['SBRAIN_SESSION_TOKEN']).toBe(TOKEN);
+    expect(r.env['ENABLE_TOOL_SEARCH']).toBe('false'); // the MCP tools up front: no search round trip before a check
+    expect(r.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(B);
+    expect(Object.keys(r.env).filter((k) => ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].includes(k)))
+      .toEqual(['CLAUDE_CODE_OAUTH_TOKEN']);
+    expect(r.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
+    expect(r.env['CLAUDECODE']).toBeUndefined();
+    await w.close();
+    expect(existsSync(file)).toBe(false); // the prompt file goes with the process
+    expect(existsSync(cwd)).toBe(true); // the working copy stays
+  });
+
+  it('a turn with a tool call: the sentence and the answer stream, the step is reported, the result is the last message', async () => {
+    const w = await warm({ FAKE_STREAM_MODE: 'tool' });
+    const d: string[] = [];
+    const steps: WarmStep[] = [];
+    const r = await w.turn('q', (s) => d.push(s), (s) => steps.push(s));
+    expect(r.text).toBe('echo 1: q');
+    expect(d).toEqual(['Known: little; checking the docs.', 'echo 1: q']);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.name).toBe('Read');
+    expect(steps[0]?.label).toMatch(/^Read .*\/README\.md$/);
   });
 
   it('a binary that cannot start fails the spawn, leaving nothing behind', async () => {

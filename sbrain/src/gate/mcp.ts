@@ -18,7 +18,8 @@
 // hooks (writer matrix, G10).
 //
 // Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send, handoff): their key is derived from
-// the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
+// the calling activation, never random: (the session's agent, the owner turn its bridge names, D-439, its run's trigger,
+// or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
 
@@ -27,7 +28,7 @@ import { z } from 'zod';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
-import { activationOf, effectKey } from './activation.js';
+import { ACTIVATION_HEADER, activationOf, effectKey, NAMED_ACTIVATION_RE } from './activation.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { DRAFT_SEND_TYPES } from './actions.js';
@@ -84,6 +85,8 @@ interface McpSession {
   id: string;
   agentId: string;
   domain: string;
+  /** The activation the request named (`x-sbrain-activation`, D-439), or null: the session's own (activationOf). */
+  activation: string | null;
 }
 
 export { activationOf, effectKey } from './activation.js';
@@ -396,7 +399,12 @@ export function createMcpServer(deps: McpDeps): Server {
       req.resume();
       return send(res, 400, rpcError(null, INVALID_REQUEST, `unsupported protocol version ${version.slice(0, 20)}`));
     }
-    const session = await authenticate(req.headers.authorization);
+    const named = req.headers[ACTIVATION_HEADER];
+    if (named !== undefined && (typeof named !== 'string' || !NAMED_ACTIVATION_RE.test(named))) {
+      req.resume();
+      return send(res, 400, rpcError(null, INVALID_REQUEST, `bad ${ACTIVATION_HEADER}`));
+    }
+    const session = await authenticate(req.headers.authorization, named ?? null);
     if (!session) {
       req.resume();
       log?.warn('mcp_unauthorized', {});
@@ -425,14 +433,14 @@ export function createMcpServer(deps: McpDeps): Server {
     return send(res, 200, batch ? out : out[0]);
   }
 
-  async function authenticate(header: string | undefined): Promise<McpSession | null> {
+  async function authenticate(header: string | undefined, activation: string | null): Promise<McpSession | null> {
     const m = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(header ?? '');
     if (!m?.[1]) return null;
     const id = await sessionByToken(deps.sql, deps.gate, m[1]);
     if (!id) return null;
     const [row] = await deps.sql<{ agent_id: string; domain: string }[]>`
       SELECT agent_id, domain FROM sessions WHERE id = ${id}`;
-    return row ? { id, agentId: row.agent_id, domain: row.domain } : null;
+    return row ? { id, agentId: row.agent_id, domain: row.domain, activation } : null;
   }
 
   async function dispatch(session: McpSession, message: unknown): Promise<JsonRpcResponse | null> {
@@ -537,7 +545,7 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, toolText({ ok: false, error: 'use_message_send' }, true));
       }
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
-      const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
+      const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id, session.activation), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
       const r = await propose(deps.sql, deps.gate, { sessionId: session.id, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
@@ -590,7 +598,7 @@ export function createMcpServer(deps: McpDeps): Server {
     args: Record<string, unknown>): Promise<ToolResult<object>> {
     const tools = deps.tools ?? {};
     const key = async (tool: string, call: Record<string, unknown>): Promise<string> =>
-      effectKey(session.agentId, await activationOf(deps.sql, session.id), tool, callKey(call));
+      effectKey(session.agentId, await activationOf(deps.sql, session.id, session.activation), tool, callKey(call));
     if (name === 'mission_start') {
       const a = MissionStartArgs.safeParse(args);
       if (!a.success) return { ok: false, error: 'invalid_arguments' };

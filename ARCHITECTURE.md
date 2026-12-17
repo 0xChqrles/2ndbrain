@@ -159,7 +159,8 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 |---|---|---|
 | `postgresql@18-main` | data | |
 | `sbrain.service` | `sbrain serve --connectors`: connectors, orch, outbox, MCP endpoint, proxy, cockpit | One process, one advisory lock (D-164, D-235). As built (D-226) |
-| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303); two warm tool-less `claude -p` for the quick answers, the last question's and a spare (D-428) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303); warm `claude -p` for the quick answers, the last question's and a spare for the selected and the last used project and model, each with every tool in a worktree of its project (D-428, D-438) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| `sbrain-remote@<project>.service` | `sbrain remote <project>`: the connected project's `claude remote-control --spawn worktree`, on the owner's own login, restarted when it exits (D-439) | Outside serve; killed by a halt, never started under one |
 | Mission workspaces | one git worktree per mission, optionally one container | Isolation for concurrency only (§10.4) |
 | Sidecars (later) | Beeper Server or mautrix bridges; embedding model | Behind HTTP contracts |
 | Timers | backup 03:30, restore test + selftest weekly, heartbeat to a dead-man URL every 5 min, nightly live run | As built (M4) |
@@ -235,6 +236,15 @@ tool-less `claude -p` kept running with its stdin open, one user line per questi
 (`harness/warm.ts`, `orch/quick.ts`). Its system prompt is a preload built by code from `knowledge/` at HEAD, the same
 bytes until one of its files changes, so the prompt cache keeps it between questions. Each answer is a run of the main
 agent with trigger `quick`, on route `lead`; a warmed spare waits for the next question.
+
+*As built (D-438, amends the above):* the warm session of `/quick` has every tool. It is launched as the Lead sessions
+are (§5.2: `bypassPermissions`, the owner's settings, the gate's MCP endpoint), works in the chosen project's own
+worktree (`<worktrees>/quick/<slug>`, branch `quick/<slug>`; knowledge/ for Everything), and holds the charter, the
+voice and the project's context (§5.3, D-437), appended to Claude Code's system prompt from a file. One spare per
+(project, model) is warmed when the page opens or its chip or model changes, and again for the last one used after
+each question. Each question is a run (`running` while it answers, trigger_ref the question's id), and the session's
+running run is its activation (§5.1 effect keys): one question, one set of effects, whatever lane answers it. The
+tool-less launch stays for a pool without an MCP endpoint.
 
 ### 5.2 Agent sessions
 
@@ -380,8 +390,28 @@ nothing and exits 75. On the synthetic evaluation (`test/support/context-eval.ts
 Slack messages, a decision, an open question and past sessions) all 15 questions have their facts in it. Delivery to
 a Claude Code session: a SessionStart hook's output is capped at 10,000 characters, a longer one replaced by a file path
 and a 2,000-character preview [R: code.claude.com/docs/en/hooks, read 2026-12-18], so the context, 60 to 100 KB on the
-owner's real projects [R: VPS mirror sizes, 2026-12-18], goes through `--out` into a file the session's configuration
-loads (a `CLAUDE.md` import) rather than a hook's stdout [UNVERIFIED: an import of that size in a Remote Control session].
+owner's real projects [R: VPS mirror sizes, 2026-12-18], goes into a file the session loads rather than a hook's
+stdout: since D-439 the plug's SessionStart hook writes it to the checkout's `CLAUDE.local.md` (an external `CLAUDE.md`
+import is not loaded without an approval [R: `claude -p` probe, 2026-12-18]); the Ask page's warm session gets it in
+its appended system prompt (D-438). Two ways in, one builder: the Claude app on a connected project (D-439) and the
+cockpit's Ask page (D-438) see the same context for the same state (D-440).
+
+*As built (D-439, the Claude Code plug):* `sbrain project connect <project> [--dir <checkout>]` plugs a project into
+Claude Code without changing a file its repository tracks. Its sessions, whether from the Claude app through
+`sbrain-remote@<project>.service` (`claude remote-control --spawn worktree`) or an ordinary `claude --settings …`,
+then get three things. (1) **The context.** A SessionStart hook writes the project context into the session's
+`CLAUDE.local.md`. Claude Code 2.1.352 runs that hook before it reads the memory files, and loads a 109 KB file whole
+[R: `claude -p` probe, 2026-12-18]. An external `@import` is not loaded without an approval, and a settings file's
+`additionalDirectories` brings no `CLAUDE.md` [R: same probe]. After a resume or a compaction, the hook prints what is
+new since the session's last build: blocks it did not have, whole, and the new lines of the others. (2) **The tools.**
+A stdio bridge, `sbrain mcp`, is the user-scope MCP server `sbrain`. It opens its own gate session, forwards to the
+gate's endpoint and closes the session when Claude Code stops it (SIGINT). On every request it names the owner's turn,
+`x-sbrain-activation: <session id>:<prompt id>`, from what the UserPromptSubmit hook recorded. The effecting tools key
+on that turn (§9.1): the same call within one owner message is one effect, and a call in a later message is a new
+one. (3) **Two skills**, `sbrain-messages` and `sbrain-write`: the Writer drafts, and the owner says send. The
+supervisor restarts the server when it exits, kills its tree within the second of a halt, and starts nothing while
+halted. A forget removes the context files and restarts the server, so no session keeps forgotten text in memory, and
+does it again when the forget's note redaction is committed (D-440, MEMORY §8.8).
 
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about

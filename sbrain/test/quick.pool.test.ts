@@ -153,7 +153,7 @@ describe.skipIf(!TEST_DB_URL)('quick answers: preload, context, pool (live datab
     expect(a.people.get(alex)).not.toContain('ALEX-HISTORY');
     // The instructions say what the answer must be: the owner's words, their language, short, and hold when unknown.
     expect(QUICK_INSTRUCTIONS).toMatch(/language of the question/);
-    expect(QUICK_INSTRUCTIONS).toMatch(/holding sentence/);
+    expect(QUICK_INSTRUCTIONS).toMatch(/hold on the rest/);
     expect(QUICK_INSTRUCTIONS).toMatch(/Never invent/);
   });
 

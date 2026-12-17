@@ -1,18 +1,26 @@
-// A warm, tool-less Claude process (D-428): one `claude -p` kept running with its stdin open, so a quick answer pays
-// neither the process start nor the system prompt's first send; each turn is one user line in, the answer streamed
-// back as text deltas, then its `result` line. The unmodified Claude Code binary on the plan's own token, through the
-// metering proxy, with the step engine's launch hygiene (runner/claude-cli.ts, D-99, spike S02):
-//   • no tools (`--tools ''`), no settings, no MCP, no session files, our system prompt only (`--system-prompt`, on
-//     argv: a quick answer's preload is far under Linux's 128 KiB per argument); never `--bare`, under which Claude
-//     Code reads no OAuth token;
-//   • `--input-format stream-json --output-format stream-json --verbose --include-partial-messages`: user lines in,
-//     every event out, text deltas included (harness/claude.ts StreamState reads them);
-//   • an empty temp directory as cwd and HOME, the env built from scratch by claudeEnv: the proxy URL, the gate
-//     session's `x-sbrain-session` header, the lane's one credential (never on argv), the non-essential-traffic switches;
-//   • the process leads its own group and is registered with core/children.ts as a tree, so a halt kills it with
-//     everything it started within the second, without the DB (ACTIONS §9.8).
+// A warm Claude process (D-428, D-438): one `claude -p` kept running with its stdin open, so a quick answer pays neither
+// the process start nor the system prompt's first send; each turn is one user line in, the answer streamed back as
+// text deltas and tool steps, then its `result` line. The unmodified Claude Code binary on the plan's own token,
+// through the metering proxy. Two launches:
+//   • with every tool (`session` given, D-438, what /quick runs): the Lead sessions' launch (harness/claude.ts
+//     sessionEnv and claudeArgs' common part): `--permission-mode bypassPermissions`, `--setting-sources
+//     user,project,local` (the owner's settings, skills, hooks, CLAUDE.md and MCP servers apply), the gate's MCP
+//     endpoint with `--mcp-config` (the bearer from the env, never on argv), cwd = the session's working copy (a
+//     worktree of the project, or knowledge/), the parent's env and HOME, the MCP tools loaded up front
+//     (ENABLE_TOOL_SEARCH=false: no search round trip before a check); the system prompt is Claude Code's own plus
+//     ours, appended from a file (`--append-system-prompt-file`: a project context runs to 100 KB, over Linux's 128 KiB
+//     per argument with the charter); `--no-session-persistence`: no transcript is kept;
+//   • tool-less (no `session`, the first quick answers, kept until the owner has tried the other): `--tools ''`, no
+//     settings, no MCP, our system prompt only (`--system-prompt`), an empty temp directory as cwd and HOME, the env
+//     built from scratch by claudeEnv (runner/claude-cli.ts, D-99, spike S02). Never `--bare`, under which Claude Code
+//     reads no OAuth token.
+// Both: `--input-format stream-json --output-format stream-json --verbose --include-partial-messages` (user lines in,
+// every event out, text deltas included: harness/claude.ts StreamState reads them); the proxy URL, the gate session's
+// `x-sbrain-session` header and the lane's one credential in the env only; the process leads its own group and is
+// registered with core/children.ts as a tree, so a halt kills it with everything it started (a Bash tool's children
+// included) within the second, without the DB (ACTIONS §9.8).
 // `--system-prompt-snapshot` is on by default: the system prompt is sent as recorded on the first request, so a new
-// preload needs a new process (the caller replaces it). Silence between turns is normal: no timer runs then. Inside a
+// context needs a new process (the caller replaces it). Silence between turns is normal: no timer runs then. Inside a
 // turn a process that shows no progress for STEP_IDLE_MS is reaped as hung (D-317), never a limit on work.
 // A failed turn says why, by the step engine's rules (claude-cli.ts parseClaudeResult): `halted` (the proxy's halt
 // refusal), `shed` (the lane is refused: the proxy's `sbrain_plan_shed`, a 429, Claude Code's usage limit; the caller
@@ -20,35 +28,52 @@
 // `engine`. Event shapes observed on Claude Code 2.1.352 [UNVERIFIED on the pinned 2.1.332]: harness/claude.ts.
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
-import { claudeSecrets, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
+import { claudeSecrets, resolveClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
 import { killTree } from '../core/proctree.js';
 import type { RunUsage } from '../orch/ports.js';
 import { claudeEnv } from '../runner/claude-cli.js';
 import { PROXY_HALTED, PROXY_SHED_TYPES, STEP_IDLE_MS, StepError } from '../runner/engine.js';
-import { redact, STDIO_DRAIN_MS, StreamState } from './claude.js';
+import { mcpConfigJson, redact, sessionEnv, STDIO_DRAIN_MS, StreamState } from './claude.js';
 
 export interface WarmEngine {
   /**
-   * One turn, after the previous one (they queue): `text` as the user's message; `onDelta` gets the answer's text as it
-   * streams. Rejects with a StepError (`halted`, `shed`, `upstream`, `killed`, `timeout`, `engine`).
+   * One turn, after the previous one (they queue): `text` as the user's message; `onDelta` gets the session's own text
+   * as it streams, `onStep` each tool call it makes (its name and harness/claude.ts toolLabel's label). Resolves with
+   * the final message's text (the `result` line). Rejects with a StepError (`halted`, `shed`, `upstream`, `killed`,
+   * `timeout`, `engine`).
    */
-  turn(text: string, onDelta: (s: string) => void): Promise<{ text: string; usage: RunUsage }>;
+  turn(text: string, onDelta: (s: string) => void, onStep?: (s: WarmStep) => void): Promise<{ text: string; usage: RunUsage }>;
   /** The process runs and was not closed: it can take a turn. */
   readonly alive: boolean;
   /** Ends the process (its whole group) and frees its directory; a running turn fails. */
   close(): Promise<void>;
 }
 
+/** A tool call of a turn, as it starts. */
+export interface WarmStep {
+  name: string;
+  label?: string;
+}
+
+/** A session with every tool: where it works and the gate's MCP endpoint. */
+export interface WarmSession {
+  /** The working directory (a worktree of the project, or knowledge/). */
+  cwd: string;
+  /** The gate's MCP endpoint (the sbrain tools), its bearer the gate token. */
+  mcpUrl: string;
+}
+
 /**
- * Starts a warm process: `systemPrompt` as its whole system prompt, on `lane` at `model` and `effort` (the pick's),
- * metered on the gate session `gateSession` whose token is `gateToken` (never on argv).
+ * Starts a warm process on `lane` at `model` and `effort` (the pick's), metered on the gate session `gateSession` whose
+ * token is `gateToken` (never on argv). With `session`: every tool, in `session.cwd`, `systemPrompt` appended to Claude
+ * Code's own; without: tool-less, `systemPrompt` as its whole system prompt.
  */
 export type WarmSpawn = (o: { systemPrompt: string; lane: ClaudeLane; model: string; effort: string; gateSession: string;
-  gateToken: string }) => Promise<WarmEngine>;
+  gateToken: string; session?: WarmSession }) => Promise<WarmEngine>;
 
 export interface WarmClaudeOptions {
   /** The metering proxy's base URL (ANTHROPIC_BASE_URL). */
@@ -72,6 +97,14 @@ export function warmArgs(model: string, effort: string, systemPrompt: string): s
     '--model', model, ...(effort ? ['--effort', effort] : []), '--system-prompt', systemPrompt];
 }
 
+/** The argv of a warm process with every tool, after the binary (D-438). */
+export function warmToolArgs(model: string, effort: string, mcpUrl: string, systemFile: string): string[] {
+  return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+    '--model', model, ...(effort ? ['--effort', effort] : []), '--permission-mode', 'bypassPermissions',
+    '--setting-sources', 'user,project,local', '--mcp-config', mcpConfigJson(mcpUrl), '--no-session-persistence',
+    '--append-system-prompt-file', systemFile];
+}
+
 /** One user message as a stream-json input line (the shape observed on 2.1.352). */
 export function userLine(text: string): string {
   return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
@@ -81,13 +114,30 @@ export function createWarmSpawn(opts: WarmClaudeOptions): WarmSpawn {
   return async (o) => {
     const dir = mkdtempSync(join(tmpdir(), 'sbrain-warm-'));
     try {
-      const cwd = join(dir, 'cwd');
-      const home = join(dir, 'home');
-      mkdirSync(cwd);
-      mkdirSync(home);
-      const env = claudeEnv(opts, { sessionToken: o.gateToken, lane: o.lane }, home);
-      const w = new WarmClaude({ ...opts, dir, cwd, env, args: warmArgs(o.model, o.effort, o.systemPrompt), model: o.model,
-        secrets: [...claudeSecrets(opts.credentials), o.gateToken] });
+      const secrets = [...claudeSecrets(opts.credentials), o.gateToken];
+      let w: WarmClaude;
+      if (o.session !== undefined) {
+        // Every tool, in the session's working copy, on the parent's env and HOME (the owner's settings apply).
+        const auth = resolveClaudeAuth(opts.credentials, o.lane);
+        if (auth === null) throw new StepError('engine', `lane ${o.lane} is not configured`);
+        if (/[\r\n]/.test(o.gateToken)) throw new StepError('engine', 'invalid session token');
+        const systemFile = join(dir, 'system.md');
+        writeFileSync(systemFile, o.systemPrompt, { mode: 0o600 });
+        const parentEnv = { ...process.env, ...(opts.path !== undefined ? { PATH: opts.path } : {}) };
+        // ENABLE_TOOL_SEARCH=false: the MCP tools' definitions are in the prompt from the start (cached with it), so a
+        // check costs no tool-search round trip first (measured: about 1.6 s before the first memory_search).
+        const env = { ...sessionEnv({ parentEnv, proxyUrl: opts.proxyUrl, auth: auth.auth, sessionToken: o.gateToken }),
+          ENABLE_TOOL_SEARCH: 'false', ...opts.extraEnv };
+        w = new WarmClaude({ ...opts, dir, cwd: o.session.cwd, env, args: warmToolArgs(o.model, o.effort, o.session.mcpUrl, systemFile),
+          model: o.model, secrets });
+      } else {
+        const cwd = join(dir, 'cwd');
+        const home = join(dir, 'home');
+        mkdirSync(cwd);
+        mkdirSync(home);
+        const env = claudeEnv(opts, { sessionToken: o.gateToken, lane: o.lane }, home);
+        w = new WarmClaude({ ...opts, dir, cwd, env, args: warmArgs(o.model, o.effort, o.systemPrompt), model: o.model, secrets });
+      }
       await w.started;
       return w;
     } catch (err) {
@@ -113,6 +163,7 @@ export function warmFailure(subtype: string, status: number | null, text: string
 
 interface Pending {
   onDelta: (s: string) => void;
+  onStep: ((s: WarmStep) => void) | undefined;
   /** A delta arrived: the whole text blocks that follow are not sent again. */
   streamed: boolean;
   resolve: (r: { text: string; usage: RunUsage }) => void;
@@ -169,6 +220,13 @@ class WarmClaude implements WarmEngine {
         // the turn goes on; its text is in the result
       }
     };
+    const step = (cur: Pending, s: WarmStep): void => {
+      try {
+        cur.onStep?.(s);
+      } catch {
+        // the same: a step not shown changes nothing
+      }
+    };
     this.#state = new StreamState(undefined, (e) => {
       const cur = this.#current;
       if (cur === null) return;
@@ -177,6 +235,8 @@ class WarmClaude implements WarmEngine {
         deliver(cur, e.text);
       } else if (e.kind === 'text' && !cur.streamed) {
         deliver(cur, e.text); // no partial messages came: the whole block, once
+      } else if (e.kind === 'tool_call') {
+        step(cur, { name: e.name, ...(e.label !== undefined ? { label: e.label } : {}) });
       } else if (e.kind === 'finished') {
         this.#settle();
       }
@@ -215,13 +275,13 @@ class WarmClaude implements WarmEngine {
     return !this.#closed && this.#proc.exitCode === null && this.#proc.signalCode === null;
   }
 
-  turn(text: string, onDelta: (s: string) => void): Promise<{ text: string; usage: RunUsage }> {
+  turn(text: string, onDelta: (s: string) => void, onStep?: (s: WarmStep) => void): Promise<{ text: string; usage: RunUsage }> {
     const run = (): Promise<{ text: string; usage: RunUsage }> => new Promise((resolve, reject) => {
       if (!this.alive) {
         reject(new StepError('engine', 'claude: the warm process is gone'));
         return;
       }
-      this.#current = { onDelta, streamed: false, resolve, reject };
+      this.#current = { onDelta, onStep, streamed: false, resolve, reject };
       this.#arm();
       this.#proc.stdin.write(userLine(text));
     });

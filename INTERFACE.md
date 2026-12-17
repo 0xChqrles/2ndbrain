@@ -103,6 +103,28 @@ browser's storage until it is answered. Without the script the same forms post t
 the page), `/quick/send` and `/quick/deeper`. Nothing here pushes a notification, and nothing is sent without the
 owner's tap.
 
+*As built (D-438, amends the above):* the owner's fast path. Top to bottom: the project chips (Everything, then every
+registered project), the last one used selected; the model, Opus 5.5 by default or Fable 5.2; the field and Ask; the
+latest messages. The page's script posts `/quick/warm` (the chip and the model) when it opens, when either changes and
+when the page comes back into view, so a warm session of that project is ready before the owner asks. The answer comes
+from that session, with every tool, in a worktree of the project, holding its context (ARCHITECTURE §5.1): when the
+context answers it answers at once in one to three sentences; otherwise it says in one sentence what is known and what
+it checks, its tool steps show in plain words under the label ("Reading docs/deploy.md", "Searching the memory: …"),
+and the answer follows. `POST /quick/ask` adds `step` events and takes `model` and `ask_id` (a uuid per tap: posted
+twice, the same question). The time under the answer runs from the tap; the script posts it to the answer's run
+(`POST /quick/timing`) and the page's foot shows the median and the 90th percentile of the latest answers.
+
+*As built (D-439, D-440): the Claude app, a surface sbrain does not draw.* For work on a project the owner opens the
+Claude app (phone or desktop), picks the connected project's Remote Control server and a model, and asks: a new
+session starts in its own worktree of the project's checkout (`sbrain-remote@<project>.service`, ARCHITECTURE §5.3).
+Chat, model choice, worktrees and the app are Claude Code's; sbrain gives each session the project context before the
+first question, its memory and message tools, and two skills (what someone said; the Writer drafts and the owner says
+send, or the draft lands on a review card in review mode, §11.2). The two ways in share one builder and one gate (D-440):
+the Ask page for a quick answer about a message in two taps, the Claude app for a working conversation on a project.
+Setup, once per project: `sudo sbrain lead login`, `sudo sbrain project connect <project>`, `sudo sbrain remote
+<project> --setup` in a terminal (the trust and enable questions), `sudo systemctl enable --now
+sbrain-remote@<project>` (deploy/README.md).
+
 **Knowledge section (issue #103, D-406 to D-411).** An entry of the cockpit's navigation, between Threads and Controls
 (`/knowledge`, `sbrain/src/cockpit/web/knowledge/`). The owner uses it to
 see what the system remembers, where each item came from, what changed, and what an agent would retrieve now. Every

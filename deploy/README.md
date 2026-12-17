@@ -376,6 +376,60 @@ public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale 
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
+## Projects in the Claude app
+
+Pick a project in the Claude app, pick a model, ask: the session already has what sbrain knows about the project
+(D-439). Claude Code runs the chat, the model choice, the worktrees and the phone app; sbrain gives each session the
+project context, its MCP tools (memory, messages, the Writer's drafts) and two skills (what someone said; a message
+to a person, which the Writer drafts and you send). One Remote Control server runs per project, as
+`sbrain-remote@<project>.service`.
+
+Once per host, then once per project:
+
+```sh
+sudo sbrain lead login                       # once per host: a full claude.ai sign-in (not a setup token)
+sudo sbrain project add <name> --repo <owner>/<repo>   # if the project is not registered yet
+sudo sbrain project connect <name>           # the plug: a checkout at /srv/sbrain/home/data/worktrees/plug/<name>
+sudo sbrain remote <name> --setup            # once, in a terminal: answer y to "Trust <dir>?" and "Enable Remote
+                                             # Control?", wait for the server to register, then Ctrl-C
+sudo systemctl enable --now sbrain-remote@<name>
+```
+
+Then open the Claude app (Code). The server's sessions are listed with the project's name as their prefix. Start a new
+one there: it gets its own worktree under the checkout's `.claude/worktrees/`, and you pick the model in the app.
+
+What `project connect` writes. It changes no file the repository tracks, and refuses when it would have to:
+- `<data>/plug/<name>/settings.json`: the hooks and `SBRAIN_PROJECT`, given to the server with `--settings`;
+- the checkout's `.claude/skills/sbrain-messages/` and `sbrain-write/`, plus `CLAUDE.local.md` at each session start.
+  These, and `.claude/worktrees/`, are listed in the repository's `.git/info/exclude`;
+- the user-scope MCP server `sbrain` (the stdio bridge `sbrain mcp`), written into the login's config directory with
+  `claude mcp add-json`.
+
+How it behaves:
+- **Context.** At each session start, a hook builds the context and writes it to the session's `CLAUDE.local.md`.
+  Claude Code loads that file whole. A hook's own output is cut at 10,000 characters, which is why the context goes
+  through the file. After a resume or a compaction, the hook also prints what is new since the session's last build.
+- **Effects.** Each owner message is its own turn. Asking for something again in a later message is a new effect, and
+  the same call repeated within one message is a single effect.
+- **Sending.** In review send mode (the default), a message you tell a session to send lands on your review card.
+- **Halt.** `sudo sbrain halt` kills every server and its sessions within a second, and nothing starts again until
+  `sudo sbrain resume --confirm`.
+- **Forget.** `sbrain forget … --confirm` removes the context files. Each running server and its sessions are
+  restarted within 5 s, so no session keeps the forgotten text in memory, and again once serve commits the redacted
+  notes (a session started in between read them before the commit). Claude Code's own transcripts in the login's
+  config directory are not rewritten [ASSUMPTION: acceptable until a session is resumed].
+- **Metering.** These sessions talk to Anthropic directly on your login, as Remote Control requires (D-179), so they
+  are not metered by sbrain.
+- **Restarts.** The server is restarted when it exits by itself: exit 4 after about 10 minutes without network, exit 69
+  when it cannot register (retried after 30 s). A deploy replaces the hooks and the bridge for the next session. A
+  running supervisor keeps its own code until `sudo systemctl restart sbrain-remote@<name>`.
+- **Logs.** `journalctl -u sbrain-remote@<name>` shows the server's starts and exits.
+
+On a Mac or in dev, `sbrain project connect <name> --dir <checkout>` plugs an existing checkout. An ordinary
+`claude --settings <data>/plug/<name>/settings.json` in it gets the same context, tools and skills, once the MCP server
+is in that `claude`'s config: `SBRAIN_PLUG_CONFIG_DIR` names the config directory `project connect` writes it to
+(default: the lead login's).
+
 ## Reach the cockpit over Tailscale
 
 The web cockpit (INTERFACE.md §11.1: Inbox, Threads, Knowledge, Controls) listens on `127.0.0.1:8792` only. Tailscale

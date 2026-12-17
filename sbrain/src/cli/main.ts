@@ -92,6 +92,13 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           project connect <name> [--dir <checkout>]   plug the project into Claude Code (D-439): its sessions get the
+                            project context (a SessionStart hook writes CLAUDE.local.md), the sbrain MCP tools and two
+                            skills (what someone said; the Writer drafts, you send), without changing a tracked file
+           remote <name>    the project's Remote Control server (claude remote-control --spawn worktree), restarted when
+                            it exits, killed by a halt and not restarted under it (sbrain-remote@<name>.service)
+           mcp | hook session-start | hook prompt   what Claude Code runs in a connected project's sessions: the
+                            stdio bridge to the gate's MCP tools, the context hook and the turn hook
            context <project> [--out <file>] [--json]   what a session on the project should know before its first
                             question (D-437): the owner's essentials and priorities, the project's memory and repository
                             docs, the people involved, its commitments, decisions and open questions, the latest messages
@@ -212,7 +219,14 @@ export const main: EntryMain = async (argv) => {
       return runAttachCommand(argv.slice(1), createLogger('attach'));
     }
     case 'project':
+      if (argv[1] === 'connect') return (await import('./plug.js')).runConnectCommand(argv.slice(2), createLogger('plug'));
       return runProjectCommand(argv.slice(1));
+    case 'mcp':
+      return (await import('./plug.js')).runMcpCommand(argv.slice(1), createLogger('mcp'));
+    case 'hook':
+      return (await import('./plug.js')).runHookCommand(argv.slice(1), createLogger('hook'));
+    case 'remote':
+      return (await import('./plug.js')).runRemoteCommand(argv.slice(1), createLogger('remote'));
     case 'context':
       return runContextCommand(argv.slice(1));
     case 'source':

@@ -1,12 +1,13 @@
 # Status
 
-_Last updated: 2026-12-17 (the usable MVP, D-427 to D-435: the owner's two workflows, pull mode, quick answers,
-`message_find`, live turns and Stop; branch `usable-mvp`, not deployed). Previous updates: 2026-12-16 (dated state
+_Last updated: 2026-12-18 (live on the VPS at `main`: the usable MVP, D-427 to D-435; long citation lists, D-436; project
+context, the Ask page with a real agent and the Claude Code plug, D-437 to D-441; repaired sleep reports, D-442).
+Previous updates: 2026-12-17 (the usable MVP built); 2026-12-16 (dated state
 across memory and answers, issue #105, D-422 to D-426); 2026-12-14 (identity resolution, D-414; the web cockpit's
 Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405); 2026-12-11 (spec v2;
 the sources and brief changes of D-357 to D-386)._
 
-## Phase: M0–M4 built (MVP) → spec v2 (2026-12-04) → steps 2, 4, 4b and 5 built; step 3 "Real VPS": the instance is on it, serve stopped → **usable MVP built (D-427 to D-435), not deployed** → its deploy, and the owner's two workflows live (ROADMAP §16)
+## Phase: M0–M4 built (MVP) → spec v2 (2026-12-04) → steps 2, 4, 4b and 5 built; step 3 "Real VPS": the instance is on it, **serve running since 2026-12-17, in pull mode (D-427 to D-442 deployed)** → the owner's trial of the Ask page and of the Claude app sessions (ROADMAP §16)
 
 **In ten lines.**
 1. **What it is.** One `sbrain serve` process and PostgreSQL 18 on the owner's VPS, reached over Tailscale. A main
@@ -29,7 +30,28 @@ meanwhile: the Google sign-ins of step 5, a Codex sign-in (the monthly retrospec
 now waits rather than fails, D-431), an off-box backup target, the `time_zone` setting, and the live checks of steps 2,
 4, 4b and 5 below, which the smoke tests of the two workflows partly cover.
 
-### Project chat (2026-12-18, D-437 to D-441, no migration, branch `project-chat`, not deployed)
+### Live on the VPS (2026-12-18)
+
+Deployed at `main` after a backup and a passing restore test; serve is enabled and runs in pull mode (`autonomy`
+`"pull"`, time zone Europe/Paris, no brief). Measured there, read-only or on the owner's own data, nothing sent to anyone:
+
+- **Catch-up after the outage of 2026-12-12.** Slack's wide sweep read 36 conversations (0 incomplete); Telegram, both
+  mailboxes and Bear are current; the Telegram peer fix also brought in history never stored before, which the absorb
+  pass reads. The history the offline rebuild had covered was marked absorbed (D-429).
+- **Memory.** The reviewed memory is the live `knowledge/`; its search index holds every file again (migration 0053,
+  D-436: before it, one section over Postgres's 1 MB limit failed the whole index). The first sleep on live data filed
+  nine days, 2026-12-09 to 2026-12-17, on the attempt that ran with D-442: one repair turn took four report problems to
+  none. Four earlier attempts had each lost a whole session to one slip in one entry.
+- **Ask page** on a real project through the page's own routes: first words 2.8 to 3.5 s with a process ready, a whole
+  answer from the context in 4.8 s, 12.7 and 14.7 s when it read the repository or looked up messages; 9.4 s to the first
+  words with no process ready (the page starts one when a project is picked; the script that measured did not).
+- **Project context**: built in 2 to 3 s; 143, 275 and 300 KB for the three projects after bulk mail was left out.
+- **Open.** [UNVERIFIED] a real Remote Control session: it needs the owner's full Claude login on the host (`sbrain lead
+  login`, deploy/README.md). `MEMORY.md` grew from 1.3 to 4.3 MB in that first sleep: statements copied to new lines
+  carry their whole citation lists (agents read the compact form, D-436, so only the file on disk is heavy). The Codex
+  login is revoked (the monthly retrospective needs it). Backups are on the same disk. Location has never stored a row.
+
+### Project chat (2026-12-18, D-437 to D-441, no migration, deployed 2026-12-18)
 
 The owner's goal: "I want to be able to ask a question and all the things I have in head are already in the context."
 Two ways in, sharing one context builder and one gate (D-440):
@@ -54,7 +76,7 @@ Tested on synthetic data, with stand-ins, and with the real `claude` binary in p
   `sudo sbrain remote <name> --setup` (answer y twice), `sudo systemctl enable --now sbrain-remote@<name>`, then a
   question from the app (deploy/README.md "Projects in the Claude app").
 
-### Usable MVP (2026-12-17, D-427 to D-435, migrations 0051 (indexes only) and 0052 (one function), branch `usable-mvp`, not deployed)
+### Usable MVP (2026-12-17, D-427 to D-435, migrations 0051 (indexes only) and 0052 (one function), deployed 2026-12-17)
 
 The measure is the owner's two workflows (ROADMAP §16): point a project's Lead at a Slack message and have it find the
 thread, propose an answer and work; forward a question in two taps and get an answer in about 5 seconds. And pull, not

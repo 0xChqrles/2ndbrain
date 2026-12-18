@@ -19,7 +19,7 @@
 //      `<situation>` block leaves out), then the project's current decision, question, risk, assumption and request
 //      claims, newest first;
 //   7. the latest messages about it: those routed to the project's scope and those that name it (its slug, its title,
-//      its aliases), MESSAGES of them, oldest first, whole (recall.ts latestLine);
+//      its aliases), bulk mail left out, MESSAGES of them, oldest first, a long one cut at MESSAGE_CHARS (recall.ts latestLine);
 //   8. the dated view of the project (gate/state.ts situationAt on its names, recall.ts situationBlock): the consolidated
 //      entries about it, open or settled, and the conversations around what names it;
 //   9. what recent sessions on it did: the project's notes past the curator's watermark plus today's and yesterday's,
@@ -54,6 +54,15 @@ export const TREE_DEPTH = 3;
 export const RECENT_COMMITS = 20;
 /** The latest messages about the project shown (message_find reads more). */
 export const MESSAGES = 40;
+/** How much of one message the context shows: a forwarded newsletter or a pasted log would otherwise take the place of
+ * everything else (one real case: 40 messages, 125 KB). The message itself is stored whole and read with memory_get. */
+export const MESSAGE_CHARS = 2000;
+
+/** A message's text as the context shows it: no runs of blank lines, and its start when it is long. */
+export function shown(text: string): string {
+  const t = text.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return t.length <= MESSAGE_CHARS ? t : `${t.slice(0, MESSAGE_CHARS)} […] (+${t.length - MESSAGE_CHARS} characters)`;
+}
 
 const DOC_RE = /\.(md|mdx|markdown)$/i;
 const SHA_RE = /^[0-9a-f]{40,64}$/;
@@ -141,7 +150,14 @@ export async function buildProjectContext(deps: ContextDeps, slug: string): Prom
   const take = (ms: readonly FoundMessage[]): void => { for (const m of ms) found.set(m.id, m); };
   take((await findMessages(sql, memScope, { scope: `project:${slug}`, limit: MESSAGES }, { zone })).messages);
   for (const n of names) take((await findMessages(sql, memScope, { query: n, limit: MESSAGES }, { zone })).messages);
-  const latest = [...found.values()].sort((x, y) => y.at.localeCompare(x.at) || y.id.localeCompare(x.id)).slice(0, MESSAGES).reverse();
+  // Bulk and automated mail (normalize's `no_triage`: Gmail's promotions and social tabs, calendar notices) names a
+  // project whose name is a common word far more often than a person does: it is searchable, never in the context.
+  const bulkOf = async (ids: readonly string[]): Promise<Set<string>> => new Set(ids.length === 0 ? [] : (await sql<{ id: string }[]>`
+    SELECT event_id::text AS id FROM event_stages
+    WHERE stage = 'normalize' AND event_id = ANY(${[...ids]}::uuid[]) AND result ? 'no_triage'`).map((r) => r.id));
+  const bulk = await bulkOf([...found.keys()]);
+  const latest = [...found.values()].filter((m) => !bulk.has(m.id))
+    .sort((x, y) => y.at.localeCompare(x.at) || y.id.localeCompare(x.id)).slice(0, MESSAGES).reverse();
 
   // 4. The people involved.
   const stakeholders = new Set(project ? (await sql<{ id: string }[]>`
@@ -172,7 +188,11 @@ export async function buildProjectContext(deps: ContextDeps, slug: string): Prom
       AND (c.project_id = ${project.id}::uuid OR c.scope = ${`project:${slug}`})
     ORDER BY lower(c.recorded) DESC, c.id` : [];
   // The consolidated decisions about it: the dated view's `<situation>` below lists what is open or settled, not these.
-  const view = await situationAt(sql, { about: names.join(' '), at: deps.now, scope: memScope });
+  const viewed = await situationAt(sql, { about: names.join(' '), at: deps.now, scope: memScope });
+  // The same bulk mail matches the project's names there: its records are left out of the conversations shown.
+  const viewBulk = await bulkOf(viewed.exchanges.flatMap((x) => x.records.filter((r) => r.type === 'event').map((r) => r.id)));
+  const view = { ...viewed, exchanges: viewed.exchanges.map((x) => ({ ...x, records: x.records.filter((r) => !viewBulk.has(r.id)) }))
+    .filter((x) => x.records.length > 0) };
   const decided = view.entries.filter((e) => e.status === 'recorded' && e.mark?.nature === 'decision').reverse();
   if (claims.length || decided.length) {
     b.parts.push(block('decisions', '', ['Decisions about the project, newest first (memory_get <id> reads one; memory_state its context):',
@@ -187,9 +207,9 @@ export async function buildProjectContext(deps: ContextDeps, slug: string): Prom
   if (latest.length) {
     const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' });
     b.parts.push(block('messages', ` project="${slug}"`, [
-      `The latest messages routed to the project or naming it (${names.map((n) => `"${n}"`).join(', ')}), oldest first, whole`
-        + ' (message_find reads more; memory_get <id> reads one with its thread):',
-      ...latest.map((m) => latestLine(m, clock))].join('\n')));
+      `The latest messages routed to the project or naming it (${names.map((n) => `"${n}"`).join(', ')}), oldest first; a long`
+        + ` one shows its first ${MESSAGE_CHARS} characters (message_find reads more; memory_get <id> reads one whole, with its thread):`,
+      ...latest.map((m) => latestLine({ ...m, text: shown(m.text) }, clock))].join('\n')));
     b.items.push(...latest.map((m) => m.id));
   }
 

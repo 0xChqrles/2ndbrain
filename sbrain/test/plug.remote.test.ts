@@ -13,7 +13,7 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-remote-test-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** A stand-in claude: records its argv and env, starts a "session" child, writes both pids, then waits or exits. */
-function fakeClaude(name: string, exitAfterMs: number | null): { bin: string; pids: () => number[][]; argv: () => Record<string, unknown> } {
+function fakeClaude(name: string, exitAfterMs: number | null, o: { leave?: boolean; firstOnly?: boolean } = {}): { bin: string; pids: () => number[][]; argv: () => Record<string, unknown> } {
   const dir = join(root, name);
   const log = join(dir, 'pids');
   const bin = join(dir, 'claude');
@@ -26,7 +26,10 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.pid, child.pid
 fs.writeFileSync(${JSON.stringify(join(dir, 'argv'))}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(),
   config: process.env.CLAUDE_CONFIG_DIR, token: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null,
   nonessential: process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ?? null, project: process.env.SBRAIN_PROJECT }));
-${exitAfterMs === null ? 'setInterval(() => {}, 1000);' : `setTimeout(() => { child.kill(); process.exit(4); }, ${exitAfterMs});`}
+${exitAfterMs === null ? 'setInterval(() => {}, 1000);'
+    : `const first = fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').length === 1;
+if (${o.firstOnly ? 'first' : 'true'}) setTimeout(() => { ${o.leave ? '' : 'child.kill(); '}process.exit(4); }, ${exitAfterMs});
+else setInterval(() => {}, 1000);`}
 `);
   chmodSync(bin, 0o755);
   return {
@@ -100,6 +103,49 @@ describe('the Remote Control supervisor', () => {
     await until(() => sup.starts() === 1);
     sup.stop();
     await sup.done;
+  });
+
+  it('a server that exits by itself: what it left in its group is killed at once, and a halt still reaches the new one', async () => {
+    const f = fakeClaude('leaves', 200, { leave: true, firstOnly: true });
+    const sentinel = join(root, 'HALT-leaves');
+    const sup = superviseRemote({ project: 'kestrel', checkout: root, settingsFile: '/s.json', configDir: '/c', claudeBin: f.bin,
+      sentinel, restartMs: 50, pollMs: 50 });
+    await until(() => f.pids().length === 2);
+    const [server1, session1] = f.pids()[0] ?? [];
+    const [server2, session2] = f.pids()[1] ?? [];
+    expect(alive(server1 ?? 0)).toBe(false);
+    await until(() => !alive(session1 ?? 0), 1_000); // the first server's session did not outlive it
+    expect(alive(server2 ?? 0) && alive(session2 ?? 0)).toBe(true);
+    writeFileSync(sentinel, 'x');
+    await until(() => !alive(server2 ?? 0) && !alive(session2 ?? 0), 1_000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(sup.starts()).toBe(2);
+    sup.stop();
+    await sup.done;
+  });
+
+  it('--setup (terminal): a halt kills the server and its sessions, nothing starts again, and the run ends with 75', async () => {
+    const f = fakeClaude('terminal', null);
+    const sentinel = join(root, 'HALT-terminal');
+    const sup = superviseRemote({ project: 'kestrel', checkout: root, settingsFile: '/s.json', configDir: '/c', claudeBin: f.bin,
+      sentinel, restartMs: 50, pollMs: 50, terminal: true });
+    await until(() => f.pids().length === 1);
+    const [server, session] = f.pids()[0] ?? [];
+    expect(alive(process.pid)).toBe(true);
+    writeFileSync(sentinel, 'x');
+    const took = await until(() => !alive(server ?? 0) && !alive(session ?? 0), 1_000);
+    expect(took).toBeLessThan(1_000);
+    await sup.done;
+    expect(sup.exitCode()).toBe(75);
+    expect(sup.starts()).toBe(1);
+    rmSync(sentinel);
+    // One that exits by itself ends the run with its code: never started again.
+    const g = fakeClaude('terminal-exits', 100);
+    const once = superviseRemote({ project: 'kestrel', checkout: root, settingsFile: '/s.json', configDir: '/c', claudeBin: g.bin,
+      sentinel, restartMs: 50, pollMs: 50, terminal: true });
+    await once.done;
+    expect(once.exitCode()).toBe(4);
+    expect(once.starts()).toBe(1);
   });
 
   it('a forget: the context files go, then the server and its sessions are killed and started again at once', async () => {

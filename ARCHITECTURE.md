@@ -246,6 +246,16 @@ each question. Each question is a run (`running` while it answers, trigger_ref t
 running run is its activation (§5.1 effect keys): one question, one set of effects, whatever lane answers it. The
 tool-less launch stays for a pool without an MCP endpoint.
 
+*As built (D-441, amends D-438):* each process of a project works in a worktree of its own,
+`<worktrees>/quick/<slug>.q<id>` on a branch of that name off the mirror's upstream, made when it starts and removed
+when it is retired (kept with uncommitted work, its branch kept with commits; a stopped serve's are swept at the next
+start), so two processes never share a directory (D-274) and each starts on the upstream's newest commit. A question
+asked on Everything that names exactly one project with a repository (its slug, title or aliases, in the question, the
+tapped message and its conversation's title, or the question it follows up on) is answered by that project's process;
+the Everything context also lists the projects' mirrors. A forget kills every process at once, one in the middle of an
+answer included; that answer's run keeps no text, question or steps, checked again after the run is written, since the
+forget may have wiped it while it ran.
+
 ### 5.2 Agent sessions
 
 ```ts
@@ -412,6 +422,16 @@ one. (3) **Two skills**, `sbrain-messages` and `sbrain-write`: the Writer drafts
 supervisor restarts the server when it exits, kills its tree within the second of a halt, and starts nothing while
 halted. A forget removes the context files and restarts the server, so no session keeps forgotten text in memory, and
 does it again when the forget's note redaction is committed (D-440, MEMORY §8.8).
+
+*As built (D-441, amends D-439):* a session in a worktree of a checkout that is itself a linked worktree (the default
+checkout, a worktree of the mirror) is not given the checkout's `.claude/skills/` [R: owner trial 2026-12-18, `claude
+-p` 2.1.352 init lists], so the context file opens with the two skills' rules (`<sbrain_rules>`: draft, show the text,
+stop; send only on the owner's word in a later message). They are not installed at user scope: the config directory is
+also the Leads', whose agents act without asking (D-241). A server that exits by itself has what it left in its process
+group killed before the restart, and the halt, forget and stop kills walk such groups again until they are empty.
+`sbrain remote <project> --setup` runs under the same supervisor in the terminal's process group: a halt kills its
+tree, and it is never started again (it ends with 75 under a halt). Not covered: a session that left the server's
+process group (setsid) and outlived it [UNVERIFIED on the real `claude remote-control` process model].
 
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about

@@ -85,6 +85,23 @@ export class UnknownProject extends Error {
 const fold = (s: string): string => foldWords(s).join(' ');
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
+/**
+ * The names a project goes by (its slug, its PROJECT.md title and the short form in parentheses, its aliases) and
+ * whether a text names it (a whole-word match on folded words, or its `projects/<slug>/` path).
+ */
+export function projectNames(slug: string, indexText: string): { names: string[]; mentions: (text: string) => boolean } {
+  const scope = `projects/${slug}/`;
+  const title = /^# (.+)$/m.exec(indexText)?.[1]?.trim() ?? slug;
+  const names = [...new Map([slug, ...profileSpellings(title), ...profileAliases(indexText)]
+    .map((n) => [fold(n), n.trim()] as const).filter(([f]) => f !== '')).values()];
+  const folded = names.map((n) => ` ${fold(n)} `);
+  return { names, mentions: (text: string): boolean => {
+    if (text.includes(scope)) return true;
+    const hay = ` ${fold(text)} `;
+    return folded.some((n) => hay.includes(n));
+  } };
+}
+
 /** The context of project `slug` (see the header). Throws UnknownProject when sbrain knows no such project. */
 export async function buildProjectContext(deps: ContextDeps, slug: string): Promise<ProjectContext> {
   if (!ProjectName.safeParse(slug).success) throw new UnknownProject(slug);
@@ -97,17 +114,9 @@ export async function buildProjectContext(deps: ContextDeps, slug: string): Prom
   const domain = project?.domain ?? 'work';
   const memScope = sessionScope({ agentId: leadAgentId(slug), domain });
 
-  // The names the project goes by: its slug, its title (and the short form in parentheses), its aliases.
   const indexText = tree.files.get(index) ?? '';
   const title = /^# (.+)$/m.exec(indexText)?.[1]?.trim() ?? slug;
-  const names = [...new Map([slug, ...profileSpellings(title), ...profileAliases(indexText)]
-    .map((n) => [fold(n), n.trim()] as const).filter(([f]) => f !== '')).values()];
-  const folded = names.map((n) => ` ${fold(n)} `);
-  const mentions = (text: string): boolean => {
-    if (text.includes(scope)) return true;
-    const hay = ` ${fold(text)} `;
-    return folded.some((n) => hay.includes(n));
-  };
+  const { names, mentions } = projectNames(slug, indexText);
 
   const b: Builder = { parts: [], items: [] };
   // 1. The owner.

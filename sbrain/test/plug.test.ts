@@ -18,7 +18,7 @@ import { m0Registry } from '../src/gate/actions.js';
 import { closeSession, type GateDeps } from '../src/gate/gateway.js';
 import { createMcpServer, type AgentTools } from '../src/gate/mcp.js';
 import { buildForSession, openPlugSession } from '../src/cli/plug.js';
-import { CONTEXT_FILE, CONTEXT_MARKER, connectProject, contextDelta, contextDirFor, EXCLUDE_LINES, plugMcpServer, plugSettings,
+import { CONTEXT_FILE, CONTEXT_MARKER, PLUG_RULES, connectProject, contextDelta, contextDirFor, EXCLUDE_LINES, plugMcpServer, plugSettings,
   plugStateDir, projectOfDir, readTurn, recordTurn, removePlugContexts, runBridge, sessionStart, sweepBridges,
   turnActivation, noteBridge } from '../src/harness/plug.js';
 import { commit, NOW, put, seedContextEval, ZONE, type Seeded } from './support/context-eval.js';
@@ -177,6 +177,11 @@ describe.skipIf(!TEST_DB_URL)('the Claude Code plug (live database)', () => {
     const file = readFileSync(join(cwd, CONTEXT_FILE), 'utf8');
     expect(file.startsWith(CONTEXT_MARKER)).toBe(true);
     expect(file).toContain('kestrel-deploy');
+    // The skills' rules open the file: a session in a worktree of a linked-worktree checkout gets no skills, but this file.
+    expect(file.indexOf(PLUG_RULES)).toBeGreaterThan(0);
+    expect(file.indexOf(PLUG_RULES)).toBeLessThan(file.indexOf('<project_context'));
+    expect(PLUG_RULES).toMatch(/then stop: no message_send in the turn that drafted it/);
+    expect(PLUG_RULES).toMatch(/Only when the owner says to send it, in a later message, call mcp__sbrain__message_send/);
     expect(start.stdout).toContain(`is in ${CONTEXT_FILE}`);
     expect(start.stdout.length).toBeLessThan(10_000);
     // The record keeps hashes, no text.
@@ -213,6 +218,7 @@ describe.skipIf(!TEST_DB_URL)('the Claude Code plug (live database)', () => {
     const own = await sessionStart({ session_id: 'CS-3', source: 'startup', cwd }, deps);
     expect(readFileSync(join(cwd, CONTEXT_FILE), 'utf8')).toBe('# My own notes\n');
     expect(own.stdout).toContain('kestrel-deploy');
+    expect(own.stdout.startsWith(PLUG_RULES)).toBe(true);
   });
 
   it('contextDelta: new blocks whole, new lines of the others, nothing for what was there', () => {

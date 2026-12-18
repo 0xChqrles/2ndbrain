@@ -8,14 +8,17 @@
 // QuickPool: every tool, in a worktree of the project, its context preloaded): its tool steps in plain words while it
 // checks, then the answer in large type, with the time from the tap to the first words; then Copy, Send where the
 // source allows (Slack, Telegram: quickSend, the review card's own path, at most once), a follow-up and Go deeper (the
-// project's Lead in a cockpit thread on it, orch/ownerturn.ts). The page posts what it measured (tap to first words,
+// project's Lead in a cockpit thread on it, orch/ownerturn.ts). The answer names the model and project that gave it
+// (Everything routes a question naming one project to it); a follow-up goes to the chip and model selected when it is
+// asked, a fresh process with the last answer when they changed. The page posts what it measured (tap to first words,
 // tap to the whole answer) to the answer's run, and shows the median of the latest.
 //
 //   GET  /quick                 the page: never calls the model (a GET only renders; ?q= prefills, ?p= and ?m= pick
 //                               the chip and the model, ?go=1 makes the page's script ask once, so a link prefetcher
 //                               that runs no script asks nothing and warms nothing)
 //   POST /quick/ask   (JSON)    the answer as an event stream: `delta` {t}, `step` {t}, then `done` {answer_id, text,
-//                               can_send, first_ms, total_ms} or `error` {reason, text}; X-CSRF and same-origin like /push/*
+//                               can_send, first_ms, total_ms, by, project} or `error` {reason, text}; X-CSRF and same-origin like
+//                               /push/*. `by`: the model and project that answered ("Opus 5.5 · kestrel"), shown with it
 //   POST /quick/warm  (JSON)    {project, model}: a warm process for them (QuickPool.prepare), {ok}
 //   POST /quick/timing (JSON)   {answer_id, tap_first_ms, tap_done_ms}: what the page measured, {ok}
 //   POST /quick/send  (JSON)    the owner's Send: {ok, text}
@@ -195,6 +198,8 @@ export interface AnswerView {
   to: string | null;
   /** The tool steps it took, in plain words (the no-script ask). */
   steps?: string[];
+  /** The model and project that answered (answeredBy), or null. */
+  by?: string | null;
 }
 
 interface EventLabel {
@@ -219,6 +224,11 @@ async function eventLabel(sql: Sql, id: string | undefined): Promise<EventLabel 
 
 const toLine = (e: EventLabel | null): string | null => (e === null ? null : `Reply to ${e.who ?? 'them'} · ${e.where}`);
 
+/** Who answered, as the page says it: the model's label and the project ("Opus 5.5 · kestrel", "Fable 5.2 · Everything"). */
+export function answeredBy(a: { project: string | null; model: QuickModel }): string {
+  return `${QUICK_MODELS[a.model].label} · ${a.project ?? 'Everything'}`;
+}
+
 /** The answer as an event stream (POST /quick/ask): deltas as they come, then done or error. */
 export async function streamAsk(deps: QuickWebDeps, res: ServerResponse, headers: Readonly<Record<string, string>>, raw: unknown)
   : Promise<void> {
@@ -240,7 +250,8 @@ export async function streamAsk(deps: QuickWebDeps, res: ServerResponse, headers
       first ??= Date.now() - t0;
       event('delta', { t });
     }, (s) => event('step', { t: s.text }));
-    if (a.ok) event('done', { answer_id: a.answerId, text: a.text, can_send: a.canSend, first_ms: first, total_ms: Date.now() - t0 });
+    if (a.ok) event('done', { answer_id: a.answerId, text: a.text, can_send: a.canSend, first_ms: first, total_ms: Date.now() - t0,
+      by: answeredBy(a), project: a.project ?? '' });
     else event('error', { reason: a.reason, text: a.text });
   } catch (err) {
     deps.log?.error('quick ask failed', { error: err instanceof Error ? err.name : 'Error' });
@@ -265,7 +276,7 @@ export async function answerNow(deps: QuickWebDeps, ask: QuickAsk): Promise<Answ
     first ??= Date.now() - t0;
   }, (s) => steps.push(s.text));
   return a.ok ? { ...base, ok: true, reason: null, text: a.text, answerId: a.answerId, canSend: a.canSend, firstMs: first, totalMs: Date.now() - t0,
-    steps }
+    steps, by: answeredBy(a) }
     : { ...base, ok: false, reason: a.reason, text: a.text, firstMs: first, totalMs: Date.now() - t0, steps };
 }
 
@@ -356,6 +367,7 @@ function answerPanel(a: AnswerView | null, csrf: string): string {
 <div class="q-text">${ok && a ? plain(a.text) : ''}</div>
 <p class="notice error q-state" role="status"${ok || a === null ? ' hidden' : ''}>${!ok && a ? esc(a.text) : ''}</p>
 <p class="q-time">${esc(time)}</p>
+<p class="meta q-by"${ok && a?.by ? '' : ' hidden'}>${esc(ok && a?.by ? `Answered by ${a.by}` : '')}</p>
 <div class="q-actions">
 <button type="button" class="primary q-copy">Copy</button>
 ${form('/quick/send', csrf, `${hidden('answer_id', a?.answerId)}<button type="submit" class="q-sendb">Send</button>`, `q-send${ok && a?.canSend ? '' : ' off'}`)}
@@ -530,7 +542,7 @@ export const QUICK_JS = `(function () {
   var text = panel.querySelector('.q-text'), state = panel.querySelector('.q-state'), time = panel.querySelector('.q-time');
   var steps = panel.querySelector('.q-steps');
   var who = panel.querySelector('.q-for'), sendForm = panel.querySelector('form.q-send'), follow = panel.querySelector('form.q-follow');
-  var deeper = panel.querySelector('form.q-deeper');
+  var deeper = panel.querySelector('form.q-deeper'), by = panel.querySelector('.q-by');
   var ctl = null, run = 0, last = null;
   function token() { var m = document.querySelector('meta[name="sbrain-csrf"]'); return m ? m.content : ''; }
   function store(v) { try { if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY); } catch (e) {} }
@@ -568,7 +580,7 @@ export const QUICK_JS = `(function () {
     say(t || UNREACHABLE);
   }
   function start(payload, label, back, tap) {
-    function failed(t) { fail(t, back); }
+    function failed(t) { fail(t, back); if (back && byBefore) { by.textContent = byBefore; by.hidden = false; } }
     if (ctl) ctl.abort();
     var mine = ++run;
     ctl = window.AbortController ? new AbortController() : null;
@@ -576,6 +588,7 @@ export const QUICK_JS = `(function () {
     payload.model = payload.model || model();
     panel.hidden = false; panel.className = 'q-answer busy';
     who.textContent = label; text.textContent = ''; time.textContent = ''; say(''); clearSteps();
+    var byBefore = by.textContent; by.textContent = ''; by.hidden = true;
     var b = sendForm.querySelector('button'); b.disabled = false; b.textContent = 'Send';
     panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
     var t0 = typeof tap === 'number' ? tap : now(), first = null, got = '', ended = false;
@@ -597,7 +610,9 @@ export const QUICK_JS = `(function () {
         text.textContent = d.text || got;
         panel.className = 'q-answer ok';
         time.textContent = 'first words ' + secs(first === null ? total : first) + ' from your tap · whole answer ' + secs(total);
-        last = { id: d.answer_id, event_id: payload.event_id || '', project: payload.project || '', model: payload.model, q: payload.q || '' };
+        by.textContent = d.by ? 'Answered by ' + d.by : ''; by.hidden = !d.by;
+        last = { id: d.answer_id, event_id: payload.event_id || '', project: typeof d.project === 'string' ? d.project : payload.project || '',
+          model: payload.model, q: payload.q || '' };
         set(sendForm, 'answer_id', d.answer_id); sendForm.classList.toggle('off', !d.can_send);
         set(deeper, 'answer_id', d.answer_id); set(deeper, 'q', payload.follow_up ? '' : payload.q); set(deeper, 'event_id', last.event_id);
         set(deeper, 'project', last.project);
@@ -656,9 +671,10 @@ export const QUICK_JS = `(function () {
       var ta = follow.querySelector('textarea'), more = ta.value.trim();
       var id = follow.querySelector('input[name="follow_up"]').value;
       if (!id) return;
-      // Its box is emptied only once the answer is done: a failed follow-up keeps what was typed.
+      // Its box is emptied only once the answer is done: a failed follow-up keeps what was typed. It goes to the chip and
+      // the model selected now: changed since the answer, a fresh process gets the answer with the follow-up.
       start({ follow_up: id, q: more, event_id: follow.querySelector('input[name="event_id"]').value,
-        project: follow.querySelector('input[name="project"]').value, model: follow.querySelector('input[name="model"]').value }, who.textContent,
+        project: chip(), model: model() }, who.textContent,
         { who: who.textContent, text: text.textContent, time: time.textContent }, tap);
       return;
     }

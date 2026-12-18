@@ -6,7 +6,8 @@
 // steps reach the caller in plain words; a lane refusing after a tool call is not asked again; a forget closes every
 // warm process within the poll; a halt warms nothing. Synthetic data only. Runs only with SBRAIN_TEST_DATABASE_URL.
 
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -32,6 +33,9 @@ interface Fake {
   activations: string[];
   alive: boolean;
   closed: boolean;
+  /** Fails the running turn (the process was killed). */
+  kill?: () => void;
+  deltasAfterClose: number;
 }
 
 describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its worktree, its context (live database, fake engine)', () => {
@@ -44,8 +48,12 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
   let pool: QuickPool | null = null;
   let fakes: Fake[] = [];
   let shedding = new Set<Lane>();
-  /** What a turn does before it answers: steps, and whether the lane then refuses. */
-  let script: { steps?: WarmStep[]; shedAfterSteps?: boolean } = {};
+  /**
+   * What a turn does before it answers: steps (`{cwd}` in a label: the process's working directory), whether the lane
+   * then refuses, a hold until the test releases it (or the process is closed: the turn fails), and something to do
+   * just before it answers.
+   */
+  let script: { steps?: WarmStep[]; shedAfterSteps?: boolean; hold?: Promise<void>; before?: () => Promise<void> } = {};
 
   const picker: LanePicker = {
     pool: {} as LanePicker['pool'],
@@ -60,7 +68,7 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
     },
   };
   const spawn: WarmSpawn = async (o) => {
-    const f: Fake = { o, turns: [], activations: [], alive: true, closed: false };
+    const f: Fake = { o, turns: [], activations: [], alive: true, closed: false, deltasAfterClose: 0 };
     fakes.push(f);
     const engine: WarmEngine = {
       get alive() { return f.alive; },
@@ -71,16 +79,26 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
         if (shedding.has(o.lane) && !script.shedAfterSteps) throw new StepError('shed', 'claude: lane refused (HTTP 429)', 429);
         if (script.steps?.length) {
           onDelta('Bluefin wants a CSV export; checking the repository.');
-          for (const st of script.steps) onStep?.(st);
+          for (const st of script.steps) onStep?.({ ...st, ...(st.label ? { label: st.label.replace('{cwd}', o.session?.cwd ?? '') } : {}) });
           if (script.shedAfterSteps) throw new StepError('shed', 'claude: lane refused (HTTP 429)', 429);
         }
+        if (script.hold) {
+          const hold = script.hold;
+          await new Promise<void>((resolve, reject) => {
+            f.kill = () => reject(new StepError('engine', 'claude: the warm process was closed'));
+            void hold.then(resolve);
+          });
+        }
+        await script.before?.();
         const out = `A CSV export by January 15 (${o.lane}).`;
+        if (f.closed) f.deltasAfterClose++;
         onDelta(out);
         return { text: out, usage: { model: o.model, inputTokens: 100, outputTokens: 10, cacheReadTokens: 90, cacheWriteTokens: 0 } };
       },
       async close() {
         f.alive = false;
         f.closed = true;
+        f.kill?.();
       },
     };
     return engine;
@@ -115,8 +133,10 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
     expect(fakes).toHaveLength(1);
     const f = fakes[0];
     expect(f?.turns).toEqual([WARMUP]);
-    expect(f?.o.session).toEqual({ cwd: join(worktrees, 'quick', 'kestrel'), mcpUrl: MCP });
-    expect(existsSync(join(worktrees, 'quick', 'kestrel', '.git'))).toBe(true); // a worktree of the mirror
+    expect(f?.o.session?.mcpUrl).toBe(MCP);
+    const cwd = f?.o.session?.cwd ?? '';
+    expect(cwd.startsWith(`${join(worktrees, 'quick', 'kestrel')}.q`)).toBe(true); // its own worktree of the mirror
+    expect(existsSync(join(cwd, '.git'))).toBe(true);
     expect(f?.o).toMatchObject({ model: 'claude-fable-5-2', effort: 'high' });
     const prompt = f?.o.systemPrompt ?? '';
     expect(prompt.startsWith(QUICK_INSTRUCTIONS)).toBe(true);
@@ -190,8 +210,7 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
 
   it('tool steps reach the caller in plain words; a lane refusing after a tool call is not asked again', async () => {
     const p = newPool({ warmUp: false });
-    const cwd = join(worktrees, 'quick', 'kestrel');
-    script = { steps: [{ name: 'Read', label: `Read ${cwd}/docs/export.md` }, { name: 'mcp__sbrain__memory_search', label: 'Searching the memory: Bluefin' },
+    script = { steps: [{ name: 'Read', label: 'Read {cwd}/docs/export.md' }, { name: 'mcp__sbrain__memory_search', label: 'Searching the memory: Bluefin' },
       { name: 'Bash', label: 'Show the latest commits' }] };
     const steps: QuickStep[] = [];
     const deltas: string[] = [];
@@ -267,6 +286,119 @@ describe.skipIf(!TEST_DB_URL)('quick answers on a project: every tool, its workt
     const c = fakes[2];
     await new Promise((r) => setTimeout(r, 100));
     expect(c?.alive).toBe(true); // built after the redaction's commit: it stays
+  });
+
+  it('a forget during an answer stops it at once; its run keeps no text, question or steps, even when the forget wiped it mid-answer', async () => {
+    const p = newPool({ warmUp: false, forgetPollMs: 20 });
+    let release = (): void => {};
+    script = { steps: [{ name: 'Grep', label: 'Grep Bluefin' }], hold: new Promise<void>((r) => { release = r; }) };
+    const deltas: string[] = [];
+    const asking = p.ask({ text: 'What does Bluefin Labs want from Kestrel?', project: 'kestrel' }, (d) => deltas.push(d));
+    await wait(() => fakes.some((f) => f.kill !== undefined));
+    const busy = fakes.find((f) => f.kill !== undefined);
+    // The forget (gate/forget.ts) wipes the running run and appends its audit row; the pool sees it within the poll.
+    await db.sql`SELECT forget_quick_answers(ARRAY[]::text[], ARRAY['bluefin labs'])`;
+    await audit(db.sql, { actor: 'owner:cli', event: 'memory.forget', ref: null, payload: { kind: 'event' } });
+    const r = await asking;
+    release();
+    expect(busy?.closed).toBe(true); // killed mid-turn, not left to finish
+    expect(busy?.deltasAfterClose).toBe(0);
+    expect(r).toMatchObject({ ok: false, reason: 'failed', text: expect.stringContaining('A forget ran') });
+    expect(deltas.join('')).not.toContain('January 15');
+    const runs = await db.sql<{ status: string; error: string; output: unknown; q: string; steps: unknown }[]>`
+      SELECT status, error, output, context_manifest->>'question' AS q, context_manifest->'steps' AS steps
+      FROM runs WHERE trigger_kind = 'quick' ORDER BY started_at DESC LIMIT 1`;
+    expect(runs).toEqual([{ status: 'failed', error: 'forgotten', output: null, q: '[forgotten]', steps: [] }]);
+
+    // A forget that lands while the turn finishes, before the pool's poll: the run is written, then wiped again.
+    const q = newPool({ warmUp: false, forgetPollMs: 60_000 });
+    await q.ask({ text: 'Warm it', project: 'kestrel' }, () => {}); // reads the newest forget
+    script = { before: async () => {
+      await db.sql`SELECT forget_quick_answers(ARRAY[]::text[], ARRAY['bluefin labs'])`;
+      await audit(db.sql, { actor: 'owner:cli', event: 'memory.forget', ref: null, payload: { kind: 'event' } });
+    } };
+    const late = await q.ask({ text: 'And what does Bluefin Labs need?', project: 'kestrel' }, () => {});
+    expect(late).toMatchObject({ ok: false, text: expect.stringContaining('A forget ran') });
+    const [row] = await db.sql<{ output: unknown; q: string }[]>`
+      SELECT output, context_manifest->>'question' AS q FROM runs WHERE trigger_kind = 'quick' ORDER BY started_at DESC LIMIT 1`;
+    expect(row).toEqual({ output: null, q: '[forgotten]' });
+    await q.close();
+  });
+
+  it('each process of a project has its own worktree, on the upstream\'s newest commit; a clean one goes when it is closed', async () => {
+    const p = newPool();
+    await p.prepare({ project: 'kestrel', model: 'opus' });
+    await p.prepare({ project: 'kestrel', model: 'fable' });
+    const [a, b] = fakes;
+    const dirA = a?.o.session?.cwd ?? '';
+    const dirB = b?.o.session?.cwd ?? '';
+    expect(dirA).not.toBe(dirB);
+    // A scratch edit in one process's worktree, then the project's upstream moves the same file.
+    expect(existsSync(dirA)).toBe(false); // the Opus spare, no longer selected: closed, its clean worktree removed
+    writeFileSync(join(dirB, 'src', 'worker.ts'), 'export const BATCH_SECONDS = 30; // a session\'s scratch edit\n');
+    const repo = join(s.mirrorsDir, 'example-org', 'kestrel');
+    put(repo, 'src/worker.ts', 'export const BATCH_SECONDS = 10;\nexport const FLUSH_ON_SHUTDOWN = true;\n');
+    const head = commit(repo, 'Batch every 10 seconds', '2026-12-18T08:00:00Z');
+    // A process started now starts on the new commit.
+    const r = await p.ask({ text: 'How often does the worker batch?', project: 'kestrel', model: 'opus' }, () => {});
+    expect(r.ok).toBe(true);
+    const used = fakes.find((f) => f.turns.some((t) => t.includes('How often')));
+    const dirC = used?.o.session?.cwd ?? '';
+    expect(execFileSync('git', ['-C', dirC, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()).toBe(head);
+    expect(readFileSync(join(dirC, 'src', 'worker.ts'), 'utf8')).toContain('BATCH_SECONDS = 10');
+    await wait(() => fakes.length >= 4);
+    const dirs = fakes.map((f) => f.o.session?.cwd ?? '');
+    expect(new Set(dirs).size).toBe(dirs.length); // never two processes in one directory
+    // Closed: the clean worktrees and their branches go; the one with the scratch edit is kept.
+    await p.close();
+    pool = null;
+    for (const d of dirs.filter((x) => x !== dirB)) expect(existsSync(d)).toBe(false);
+    expect(existsSync(dirB)).toBe(true);
+    const branches = execFileSync('git', ['-C', repo, 'branch', '--list', 'quick/*'], { encoding: 'utf8' });
+    expect(branches).not.toContain(dirA.split('/').at(-1) ?? 'x');
+    expect(branches).toContain(dirB.split('/').at(-1) ?? 'x');
+    // A new serve's start sweeps what a stopped one left, but a worktree with uncommitted work.
+    const leftover = join(worktrees, 'quick', 'kestrel.qzz-abcdef');
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'quick/kestrel.qzz-abcdef', leftover, 'main']);
+    await newPool().start();
+    expect(existsSync(leftover)).toBe(false);
+    expect(existsSync(dirB)).toBe(true);
+    expect(readdirSync(join(worktrees, 'quick')).filter((n) => n.startsWith('kestrel.q')).length).toBeGreaterThan(0);
+  });
+
+  it('Everything: a question naming one project with a repository goes to that project\'s process, and says so', async () => {
+    const p = newPool({ warmUp: false });
+    await p.prepare({});
+    const everything = fakes[0];
+    expect(everything?.o.systemPrompt).toContain('<repositories>');
+    expect(everything?.o.systemPrompt).toContain(`git -C ${join(s.mirrorsDir, 'example-org', 'kestrel')} show refs/heads/main:<path>`);
+    const r = await p.ask({ text: 'How do I deploy Kestrel to prod?', project: null }, () => {});
+    expect(r).toMatchObject({ ok: true, project: 'kestrel', model: 'opus' });
+    const used = fakes.find((f) => f.turns.some((t) => t.includes('How do I deploy Kestrel')));
+    expect(used?.o.session?.cwd?.startsWith(`${join(worktrees, 'quick', 'kestrel')}.q`)).toBe(true);
+    expect(used?.o.systemPrompt).toContain('<project_context project="kestrel"');
+    if (!r.ok) throw new Error('no answer');
+    const [run] = await db.sql<{ m: Record<string, unknown> }[]>`SELECT context_manifest AS m FROM runs WHERE id = ${r.answerId}`;
+    expect(run?.m).toMatchObject({ chip: null, project: 'kestrel', routed: true });
+    expect(await p.last()).toEqual({ project: null, model: 'opus' }); // the page stays on Everything
+    // Its follow-up, still on Everything: the same process, a short turn (the question it follows names the project).
+    const f = await p.ask({ followUpOf: r.answerId, text: 'shorter', project: null }, () => {});
+    expect(f).toMatchObject({ ok: true, project: 'kestrel' });
+    expect(used?.turns.at(-1)).toMatch(/^<owner>/);
+    // By its alias too; a question naming no project, or only one without a repository, stays on Everything.
+    expect(await p.ask({ text: 'Is kestrel-ingest on call this week?', project: null }, () => {})).toMatchObject({ project: 'kestrel' });
+    expect(await p.ask({ text: 'What is the Osprey freeze about?', project: null }, () => {})).toMatchObject({ project: null });
+    expect(await p.ask({ text: 'What is on today?', project: null }, () => {})).toMatchObject({ project: null });
+  });
+
+  it('a follow-up asked after a model switch is answered on the model selected, by a fresh process with the last answer', async () => {
+    const p = newPool({ warmUp: false });
+    const a = await p.ask({ text: 'Who is the pilot customer?', project: 'kestrel', model: 'opus' }, () => {});
+    if (!a.ok) throw new Error('no answer');
+    const b = await p.ask({ followUpOf: a.answerId, text: 'and who is the account manager?', project: 'kestrel', model: 'fable' }, () => {});
+    expect(b).toMatchObject({ ok: true, project: 'kestrel', model: 'fable' });
+    const fable = fakes.find((f) => f.o.model === 'claude-fable-5-2' && f.turns.some((t) => t.includes('account manager')));
+    expect(fable?.turns.at(-1)).toContain('<earlier');
   });
 });
 

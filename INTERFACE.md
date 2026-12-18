@@ -114,6 +114,12 @@ and the answer follows. `POST /quick/ask` adds `step` events and takes `model` a
 twice, the same question). The time under the answer runs from the tap; the script posts it to the answer's run
 (`POST /quick/timing`) and the page's foot shows the median and the 90th percentile of the latest answers.
 
+*As built (D-441, amends D-438):* the answer names the model and the project that gave it ("Answered by Opus 5.5 ·
+kestrel"): a question asked on Everything that names one project with a repository is answered by that project's
+session, and the page's chip stays on Everything. A follow-up goes to the chip and the model selected when it is asked;
+when they changed since the answer, a fresh session gets the last answer with the follow-up. A forget during an answer
+stops it and the page says so ("A forget ran while this was being answered…").
+
 *As built (D-439, D-440): the Claude app, a surface sbrain does not draw.* For work on a project the owner opens the
 Claude app (phone or desktop), picks the connected project's Remote Control server and a model, and asks: a new
 session starts in its own worktree of the project's checkout (`sbrain-remote@<project>.service`, ARCHITECTURE §5.3).

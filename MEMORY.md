@@ -662,6 +662,11 @@ scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`
     between built its context at a HEAD that still held the text; they stop waiting after 10 minutes. Not reached: Claude
     Code's own transcripts in the login's config directory, so a resumed old Remote Control session still holds the
     text there [ASSUMPTION: the owner resumes few of them].
+  - *During an answer (D-441):* the pool kills a process in the middle of an answer too (not only idle ones), so the
+    answer stops streaming and calling tools; its run keeps no text, its question reads `[forgotten]` and its steps
+    are emptied, checked before and after the run is written (the forget may have wiped the run while it ran). The
+    forget also empties the tool steps (`Searching the code for …`) of the answers it wipes and of those whose steps
+    show a fragment.
 
   The audit log keeps IDs and hashes only. The backup erasure horizon is the 30-day restic retention, which is documented.
 - **Retention:** `sources.retention_days`. A nightly job erases expired raw content. Owner-confirmed claims survive with an `evidence_expired` marker.

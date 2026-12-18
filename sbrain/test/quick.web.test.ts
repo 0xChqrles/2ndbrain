@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createPairingCode } from '../src/cockpit/web/auth.js';
-import { QUICK_MANIFEST, type LaneState, type QuickWeb } from '../src/cockpit/web/quick.js';
+import { answeredBy, QUICK_JS, QUICK_MANIFEST, type LaneState, type QuickWeb } from '../src/cockpit/web/quick.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
 import { sha256 } from '../src/core/hash.js';
 import { gateRegistry } from '../src/gate/actions.js';
@@ -59,7 +59,8 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
   const quick: QuickWeb = { pool, exclude: ['telegram:555'], lane: async () => lane };
   const streams = (q: QuickAsk, onDelta: (s: string) => void): Promise<QuickAnswer> => {
     for (const w of ['Yes, ', 'it shipped ', '<b>today</b>.']) onDelta(w);
-    return Promise.resolve({ ok: true, answerId: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', canSend: q.eventId !== undefined });
+    return Promise.resolve({ ok: true, answerId: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', canSend: q.eventId !== undefined,
+      project: q.project ?? null, model: q.model ?? 'opus' });
   };
 
   function call(method: string, path: string, o: { cookie?: string; form?: Record<string, string>; json?: unknown;
@@ -159,6 +160,11 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
     expect(got.map((e) => e.event)).toEqual(['delta', 'delta', 'delta', 'done']);
     expect(got.slice(0, 3).map((e) => e.data['t'])).toEqual(['Yes, ', 'it shipped ', '<b>today</b>.']);
     expect(got[3]?.data).toMatchObject({ answer_id: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', can_send: true });
+    // Who answered, shown with it; the page's follow-up goes to the chip and model selected when it is asked.
+    expect(got[3]?.data).toMatchObject({ by: 'Opus 5.5 · parser-demo', project: 'parser-demo' });
+    expect(answeredBy({ project: null, model: 'fable' })).toBe('Fable 5.2 · Everything');
+    expect(QUICK_JS).toContain("project: chip(), model: model() }, who.textContent");
+    expect(QUICK_JS).toContain("by.textContent = d.by ? 'Answered by ' + d.by : ''");
     expect(typeof got[3]?.data['first_ms']).toBe('number');
     expect(calls).toEqual([{ eventId: ev, project: 'parser-demo', model: 'opus' }]);
     // A typed question, the chip "everything", and a follow-up on an answer.
@@ -180,7 +186,7 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
       onStep?.({ text: 'Reading deploy/README.md' });
       onStep?.({ text: 'Searching the memory: deploy <b>' });
       onDelta('It is deployed.');
-      return { ok: true, answerId: ANSWER_ID, text: 'It is deployed.', canSend: false };
+      return { ok: true, answerId: ANSWER_ID, text: 'It is deployed.', canSend: false, project: null, model: 'opus' as const };
     };
     const got = events((await ask({ q: 'Is it deployed?' })).body);
     expect(got.map((e) => e.event)).toEqual(['delta', 'step', 'step', 'delta', 'done']);

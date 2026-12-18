@@ -15,8 +15,15 @@
 //             never the working tree. Its sha256 and the commit go into every answer's run. It is appended to Claude
 //             Code's system prompt, the stable prefix the prompt cache keeps. The people/ profiles are read at the same
 //             commit and kept aside: the asker's essentials go into the turn.
-//   workdir   a project's own worktree `<worktrees>/quick/<slug>` on branch `quick/<slug>` off its mirror (harness/repo.ts
-//             ensureWorktree, fast-forwarded when kept); knowledge/ for `Everything` or a project with no mirror.
+//   workdir   each process of a project its own worktree `<worktrees>/quick/<slug>.q<id>` on a branch of that name off
+//             its mirror's upstream (harness/repo.ts quickWorktree), made when the process starts and removed when it is
+//             retired (kept with uncommitted work, its branch with commits; a stopped serve's are swept at start): two
+//             processes never share a directory (D-274), and each starts on the upstream's newest commit. knowledge/
+//             for `Everything` or a project with no mirror; the Everything context lists the projects' mirrors.
+//   routing   a question asked on `Everything` that names exactly one project with a repository (its slug, its title,
+//             its aliases: context.ts projectNames), in what the owner typed, the message tapped (its conversation's
+//             title included) or the question it follows up on, is answered by that project's process: the repository
+//             is in reach. The page's selection stays Everything; the answer says which project and model answered.
 //   turn      built by code per question, from the database: the question (a tapped message alone asks
 //             DEFAULT_QUESTION), the message, its conversation (threadMessages: a Slack thread whole, a DM or group on
 //             the message's day and today, as the Writer gets it), the asker's profile essentials, the owner's own
@@ -42,14 +49,15 @@
 //             is one effect, the question asked again on another lane finds the first, and the next question (a
 //             follow-up included) is a new activation. The warm-up turn of a spare writes no row.
 //
-// Forget (gate/forget.ts): the pool polls the newest forget every FORGET_POLL_MS while it holds a process and closes them
+// Forget (gate/forget.ts): the pool polls the newest forget every FORGET_POLL_MS while it holds a process and kills them
 // all when it moves (the live conversation, the last answer kept for a follow-up, every spare: their contexts hold
-// messages); a process built at the knowledge commit the forget left is closed again once the redaction's commit moves
-// HEAD. The answer's text and question in its run are wiped by the forget itself. Runs are not exported, so the
+// messages), a process in the middle of an answer included: that answer stops, and its run keeps no text, no question
+// and no steps (the forget may have wiped the run while it ran; the check is made again after the run is written). A
+// process built at the knowledge commit the forget left is closed again once the redaction's commit moves HEAD. The
+// text, question and steps of earlier answers are wiped by the forget itself. Runs are not exported, so the
 // export/import round trip is unaffected.
 
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { isClaudeLane, type ClaudeLane, type Lane } from '../core/lanes.js';
@@ -61,11 +69,11 @@ import { QUICK_SEND_TYPES, quickDraft } from '../gate/quickdraft.js';
 import type { ReviewResult } from '../gate/review.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import { profileIds } from '../harness/knowledge.js';
-import { ensureWorktree, mirrorDir } from '../harness/repo.js';
+import { mirrorDir, quickWorktree, sweepQuickWorktrees, upstreamRef, type RunWorktree } from '../harness/repo.js';
 import type { WarmEngine, WarmSpawn, WarmStep } from '../harness/warm.js';
 import type { LanePicker } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
-import { buildProjectContext, UnknownProject } from './context.js';
+import { buildProjectContext, projectNames, UnknownProject } from './context.js';
 import { localDate } from './day.js';
 import { compactEvidence, git, readBlobs, recipientContext } from './knowledge.js';
 import { noLaneReply, ownerConversationDomain } from './ownerturn.js';
@@ -472,7 +480,9 @@ export type QuickAsk = { eventId?: string; text?: string; project?: string | nul
   /** The page's id for this tap (a uuid): the question's id, so the same tap posted twice is one question. */
   askId?: string };
 export type QuickAnswer =
-  | { ok: true; answerId: string; text: string; canSend: boolean }
+  | { ok: true; answerId: string; text: string; canSend: boolean;
+    /** The project and model that answered (a question on Everything that names one project is that project's). */
+    project: string | null; model: QuickModel }
   | { ok: false; reason: 'halted' | 'no_lane' | 'not_found' | 'failed'; text: string };
 
 /** A tool step as the page shows it (plainStep). */
@@ -532,12 +542,20 @@ interface QuickContext {
   commit: string | null;
   /** The memory preload at that commit: its hash says whether a question may use the process, its people the asker's. */
   base: Preload;
-  /** Where the session works; null: nowhere of its own (tool-less, a temp directory). */
+  /** Where the session works when it has no worktree of its own: knowledge/; null: nowhere (a temp directory). */
   cwd: string | null;
+  /** The project's mirror: each process gets its own worktree of it (quickWorktree); null: it works in `cwd`. */
+  repo: string | null;
 }
 
 interface Entry {
   engine: WarmEngine;
+  /** Where it works: its own worktree's directory, else the context's `cwd`. */
+  cwd: string | null;
+  /** Its own worktree, removed once the process is closed. */
+  worktree: RunWorktree | null;
+  /** Closed (or being closed). */
+  down: boolean;
   sessionId: string;
   treeId: string;
   lane: ClaudeLane;
@@ -556,6 +574,7 @@ const HALTED_TEXT = 'sbrain is halted: nothing ran. Resume it, then ask again.';
 const NOT_FOUND_TEXT = 'That message is not in memory any more (erased or never stored). Ask with the question typed in.';
 const NOTHING_TEXT = 'Nothing to answer: tap a message or type the question.';
 const HALF_WAY_TEXT = 'The lane stopped answering after the session had started checking: ask again.';
+const FORGOTTEN_TEXT = 'A forget ran while this was being answered: the answer was stopped and nothing of it is kept. Ask again.';
 const RUNNING_TEXT = 'This question is still being answered.';
 
 class NoLane extends Error {
@@ -606,24 +625,46 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
     return preload.p;
   };
 
-  /** A project's working copy: its quick worktree off its mirror, else knowledge/. */
-  const workdir = async (project: string | null): Promise<string | null> => {
-    if (project !== null && deps.mirrorsDir && deps.worktreesDir) {
-      const [p] = await listProjects(sql, project);
-      if (p?.repo) {
-        try {
-          const base = mirrorDir(deps.mirrorsDir, p.repo);
-          if (existsSync(base)) {
-            const w = await ensureWorktree({ base, dir: join(deps.worktreesDir, 'quick', project), branch: `quick/${project}`,
-              ...(deps.log ? { log: deps.log } : {}) });
-            return w.dir;
-          }
-        } catch (err) {
-          deps.log?.warn('quick: no worktree, the session works in knowledge/', { project, err: String(err) });
-        }
-      }
+  /** A project's mirror, when its processes get worktrees of it; else null (they work in knowledge/). */
+  const repoOf = async (project: string | null): Promise<string | null> => {
+    if (project === null || !deps.mirrorsDir || !deps.worktreesDir) return null;
+    const [p] = await listProjects(sql, project);
+    if (!p?.repo) return null;
+    const base = mirrorDir(deps.mirrorsDir, p.repo);
+    return existsSync(base) ? base : null;
+  };
+
+  /** The projects' mirrors, for the Everything context: what a question naming no project can still read. */
+  const repositoriesBlock = async (): Promise<string> => {
+    if (!deps.mirrorsDir) return '';
+    const lines: string[] = [];
+    for (const p of await listProjects(sql)) {
+      if (!p.repo || !CHIP_RE.test(p.name)) continue;
+      const base = mirrorDir(deps.mirrorsDir, p.repo);
+      if (!existsSync(base)) continue;
+      const ref = await upstreamRef(base).catch(() => 'HEAD');
+      lines.push(`- ${p.name} (${p.repo}): git -C ${base} ls-tree -r --name-only ${ref}; git -C ${base} show ${ref}:<path>`);
     }
-    return deps.knowledgeDir ?? null;
+    if (lines.length === 0) return '';
+    return block('repositories', '', ['The projects\' repositories (read-only mirrors; their docs, code and history):', ...lines].join('\n'));
+  };
+
+  /** Processes this pool holds a worktree for (the start sweep leaves them). */
+  const worktreesInUse = new Set<string>();
+  /** The start's sweep of a stopped serve's worktrees: a new worktree is made only once it is done. */
+  let swept: Promise<unknown> = Promise.resolve();
+
+  /** The project a question on Everything names, alone among the projects with a repository (see the header), or null. */
+  const routeOf = async (texts: readonly string[]): Promise<string | null> => {
+    const hay = texts.filter((t) => t.trim() !== '').join('\n');
+    if (hay === '' || !deps.mirrorsDir) return null;
+    const projects = (await listProjects(sql)).filter((p) => p.repo && CHIP_RE.test(p.name));
+    if (projects.length === 0) return null;
+    const commit = await knowledgeHead(deps.knowledgeDir);
+    const files = deps.knowledgeDir && commit !== null
+      ? await readBlobs(deps.knowledgeDir, commit, projects.map((p) => `projects/${p.name}/PROJECT.md`)) : new Map<string, string>();
+    const named = projects.filter((p) => projectNames(p.name, files.get(`projects/${p.name}/PROJECT.md`) ?? '').mentions(hay));
+    return named.length === 1 ? named[0]?.name ?? null : null;
   };
 
   /** The context of `key` now (see the header). An unknown project is Everything. */
@@ -645,11 +686,18 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
         project = null;
       }
     }
+    if (project === null) {
+      const repos = await repositoriesBlock();
+      if (repos !== '') text = `${text}\n\n${repos}`;
+    }
     const k = { ...key, project };
-    return { key: k, text, hash: sha256(text).toString('hex'), commit: ctxCommit, base, cwd: await workdir(project) };
+    return { key: k, text, hash: sha256(text).toString('hex'), commit: ctxCommit, base, cwd: deps.knowledgeDir ?? null,
+      repo: await repoOf(project) };
   };
 
   const shut = (e: Entry): void => {
+    if (e.down) return;
+    e.down = true;
     const p = (async () => {
       try {
         await e.engine.close();
@@ -661,26 +709,37 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       } catch (err) {
         deps.log?.warn('quick: session not closed', { session: e.sessionId, err: String(err) }); // left open, harmless
       }
+      if (e.worktree !== null) {
+        await e.worktree.release();
+        worktreesInUse.delete(e.worktree.dir);
+      }
     })();
     shutting.add(p);
     void p.finally(() => shutting.delete(p));
   };
-  const retire = (e: Entry | null): void => {
-    if (e === null || e.retired) return;
+  /** Closed now when idle (or `now`: a forget, its turn stops), else when its turn ends. */
+  const retire = (e: Entry | null, o: { now?: boolean } = {}): void => {
+    if (e === null) return;
+    if (o.now === true) {
+      e.retired = true;
+      shut(e);
+      return;
+    }
+    if (e.retired) return;
     e.retired = true;
     if (e.busy === 0) shut(e);
   };
-  const dropSpare = (id: string): void => {
+  const dropSpare = (id: string, o: { now?: boolean } = {}): void => {
     const p = spares.get(id);
     spares.delete(id);
-    void p?.then(retire);
+    void p?.then((e) => retire(e, o));
   };
-  /** Every process: the live conversation, the last answer, every spare. */
-  const retireAll = (): void => {
-    retire(current);
+  /** Every process (the live conversation, the last answer, every spare); `now`: those in a turn too (a forget). */
+  const retireAll = (o: { now?: boolean } = {}): void => {
+    retire(current, o);
     current = null;
     last = null;
-    for (const id of [...spares.keys()]) dropSpare(id);
+    for (const id of [...spares.keys()]) dropSpare(id, o);
   };
 
   /** A new process for `ctx` on the picked lane, with its own gate session. Throws Halted or NoLane. */
@@ -695,17 +754,35 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       lane: pick.lane });
     const seen = forgets;
     let engine: WarmEngine;
+    let worktree: RunWorktree | null = null;
+    let cwd = ctx.cwd;
     try {
+      // Its own worktree (with tools only: the tool-less launch reads no file).
+      if (deps.mcpUrl && ctx.repo !== null && deps.worktreesDir && ctx.key.project !== null) {
+        try {
+          await swept;
+          worktree = await quickWorktree({ base: ctx.repo, worktreesDir: deps.worktreesDir, slug: ctx.key.project,
+            ...(deps.log ? { log: deps.log } : {}) });
+          worktreesInUse.add(worktree.dir);
+          cwd = worktree.dir;
+        } catch (err) {
+          deps.log?.warn('quick: no worktree, the session works in knowledge/', { project: ctx.key.project, err: String(err) });
+        }
+      }
       if (halted()) throw new Halted(); // read again right before the spawn: a halt during the pick
       engine = await deps.spawn({ systemPrompt: ctx.text, lane: pick.lane, model: pick.model.model, effort: pick.effort ?? 'medium',
         gateSession: s.id, gateToken: s.token,
-        ...(deps.mcpUrl && ctx.cwd !== null ? { session: { cwd: ctx.cwd, mcpUrl: deps.mcpUrl } } : {}) });
+        ...(deps.mcpUrl && cwd !== null ? { session: { cwd, mcpUrl: deps.mcpUrl } } : {}) });
     } catch (err) {
       await closeSession(sql, s.id);
+      if (worktree !== null) {
+        await worktree.release();
+        worktreesInUse.delete(worktree.dir);
+      }
       throw err;
     }
-    return { engine, sessionId: s.id, treeId: s.treeId, lane: pick.lane, model: pick.model.model, ctx, forgets: seen, busy: 0,
-      retired: false, recalled: new Set() };
+    return { engine, cwd, worktree, down: false, sessionId: s.id, treeId: s.treeId, lane: pick.lane, model: pick.model.model, ctx,
+      forgets: seen, busy: 0, retired: false, recalled: new Set() };
   };
 
   /** A spare for `key` (or for the context given), warmed with one turn; null when it cannot be had now (logged). */
@@ -754,7 +831,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
   };
 
   /** The usable spare of `key` for a question on `base` (else retired), and the next spare warming. */
-  const promote = async (key: QuickKey, base: Preload): Promise<Entry | null> => {
+  const promote = async (key: QuickKey, base: Preload, o: { warmNext?: boolean } = {}): Promise<Entry | null> => {
     const id = keyId(key);
     const p = spares.get(id);
     spares.delete(id);
@@ -763,7 +840,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       retire(e); // dead (a halt killed it), started on older memory files or before a forget: replaced
       e = null;
     }
-    warmSpare(key);
+    if (o.warmNext !== false) warmSpare(key);
     return e;
   };
 
@@ -778,7 +855,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       try {
         const seq = await lastForget(sql);
         if (forgets !== undefined && seq !== forgets) {
-          retireAll();
+          retireAll({ now: true });
           forgetHead = { commit: await knowledgeHead(deps.knowledgeDir), since: Date.now() };
         } else if (forgetHead !== null) {
           const head = await knowledgeHead(deps.knowledgeDir);
@@ -829,16 +906,33 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
     if (!r) throw new Error('quick: run insert failed');
     return r.id;
   };
+  /**
+   * Settles a question's run. `seen`: the newest forget when the question started; a forget since then (seen before
+   * the write, or after it: the forget may have wiped the run while it ran, and a write after it would bring the text
+   * back) leaves the run failed with no text, its question `[forgotten]` and no steps. Returns whether it was.
+   */
   const closeRun = async (id: string, o: { status: 'ok' | 'failed'; manifest: JsonObject; text: string | null;
-    usage: RunUsage | null; error?: string }): Promise<void> => {
+    usage: RunUsage | null; error?: string; seen: string | null | undefined }): Promise<boolean> => {
     const u = o.usage;
     const tokens = u === null ? null : { input: u.inputTokens, output: u.outputTokens, cache_read: u.cacheReadTokens,
       cache_write: u.cacheWriteTokens, thinking: u.thinkingTokens ?? 0 };
+    const moved = async (): Promise<boolean> => o.seen !== undefined && (await lastForget(sql)) !== o.seen;
+    const wipe = async (): Promise<true> => {
+      await sql`
+        UPDATE runs SET status = 'failed', error = 'forgotten', output = NULL, ended_at = coalesce(ended_at, now()),
+               tokens = ${tokens === null ? null : sql.json(tokens)},
+               context_manifest = ${sql.json(o.manifest)}::jsonb || jsonb_build_object('question', forgotten_text(), 'steps', '[]'::jsonb)
+        WHERE id = ${id}`;
+      return true;
+    };
+    if (await moved()) return wipe();
     await sql`
       UPDATE runs SET status = ${o.status}, context_manifest = ${sql.json(o.manifest)}, model = coalesce(${u?.model ?? null}, model),
              tokens = ${tokens === null ? null : sql.json(tokens)}, output = ${o.text === null ? null : sql.json({ text: o.text })},
              error = ${o.error ?? null}, ended_at = now()
       WHERE id = ${id}`;
+    if (await moved()) return wipe();
+    return false;
   };
 
   async function ask(q: QuickAsk, onDelta: (s: string) => void, onStep?: (s: QuickStep) => void): Promise<QuickAnswer> {
@@ -855,22 +949,29 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
     if (closed) return { ok: false, reason: 'failed', text: 'The quick answers are stopped (serve is shutting down).' };
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted', text: HALTED_TEXT };
     await checkForgets();
+    /** The newest forget as the question starts: one after it stops the answer and keeps nothing of it (closeRun). */
+    const seenForget = forgets;
     const zone = (await loadOwnerSettings(sql, { gate })).timeZone;
-    const key = keyOf({ project: q.project ?? null, ...(q.model ? { model: q.model } : {}) });
-    const chip = key.project;
+    /** The key the owner picked (the page's selection), and the one that answers (routing, see the header). */
+    const picked = keyOf({ project: q.project ?? null, ...(q.model ? { model: q.model } : {}) });
+    let key = picked;
     const typed = q.text?.trim() ?? '';
     // The question's id: the page's for this tap (the same tap posted twice is one question), else a new one.
     const askId = typeof q.askId === 'string' && UUID_RE.test(q.askId) ? q.askId.toLowerCase()
       : (await sql<{ id: string }[]>`SELECT uuidv7()::text AS id`)[0]?.id ?? '';
-    const [had] = await sql<{ id: string; status: string; text: string | null; event_id: string | null }[]>`
-      SELECT id::text, status, output->>'text' AS text, context_manifest->>'event_id' AS event_id FROM runs
+    const [had] = await sql<{ id: string; status: string; text: string | null; event_id: string | null; project: string | null;
+      model: string | null }[]>`
+      SELECT id::text, status, output->>'text' AS text, context_manifest->>'event_id' AS event_id,
+             coalesce(context_manifest->>'project', context_manifest->>'chip') AS project, context_manifest->>'model_choice' AS model
+      FROM runs
       WHERE agent_id = ${QUICK_AGENT} AND trigger_kind = 'quick' AND trigger_ref = ${askId} AND status IN ('running', 'ok')`;
     if (had?.status === 'running') return { ok: false, reason: 'failed', text: RUNNING_TEXT };
     if (had) {
       if (had.text === null) return { ok: false, reason: 'not_found', text: 'That answer is not stored any more. Ask again.' };
       onDelta(had.text);
       const target = had.event_id === null ? null : await replyTarget(sql, had.event_id);
-      return { ok: true, answerId: had.id, text: had.text, canSend: target !== null && QUICK_SEND_TYPES.has(target.type) };
+      return { ok: true, answerId: had.id, text: had.text, canSend: target !== null && QUICK_SEND_TYPES.has(target.type),
+        project: had.project, model: isQuickModel(had.model) ? had.model : picked.model };
     }
     // What it follows up on: the live process's last answer, else an earlier answer read back from its run.
     let earlier: Earlier | null = null;
@@ -883,7 +984,13 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
     if (eventId !== null && event === null) return { ok: false, reason: 'not_found', text: NOT_FOUND_TEXT };
     const question = typed !== '' ? typed : earlier !== null ? 'Write it again, better.' : event !== null ? DEFAULT_QUESTION : '';
     if (question === '') return { ok: false, reason: 'not_found', text: NOTHING_TEXT };
-    lastKey = key;
+    // Everything, and the question names one project with a repository: that project's process answers it.
+    const routed = picked.project === null
+      ? await routeOf([typed, earlier?.question ?? '', event?.text ?? '', event?.title ?? ''])
+      : null;
+    if (routed !== null) key = { project: routed, model: picked.model };
+    const chip = key.project;
+    lastKey = picked;
     trim();
     const domain = await ownerConversationDomain(sql);
     const at = now();
@@ -906,7 +1013,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
         const pre = await preloadAt(await knowledgeHead(deps.knowledgeDir));
         // The process and the turn's context at once: the context's reads overlap the spare's promotion (or a spawn).
         const [got, t] = await Promise.allSettled([
-          promote(key, pre).then(async (s) => s ?? spawnEntry(await contextFor(key), [])),
+          promote(key, pre, { warmNext: routed === null }).then(async (s) => s ?? spawnEntry(await contextFor(key), [])),
           freshTurn(sql, pre, { event, question, chip, domain, zone, now: at, earlier, seen: [] }),
         ]);
         if (got.status === 'fulfilled') becomeCurrent(got.value); // kept for the next question even if the context failed
@@ -934,8 +1041,9 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       onDelta(s);
     };
     const manifestOf = (cur: Entry, extra: JsonObject = {}): JsonObject => ({ prefix_hash: cur.ctx.hash, commit: turnPre.commit,
-      context_commit: cur.ctx.commit, chip, model_choice: key.model, ask_id: askId, event_id: event?.id ?? null, question,
-      follow_up: earlier?.id ?? null, live: live !== null && cur === live, tools: deps.mcpUrl && cur.ctx.cwd !== null ? true : false,
+      context_commit: cur.ctx.commit, chip: picked.project, project: chip, routed: routed !== null, model_choice: key.model,
+      ask_id: askId, event_id: event?.id ?? null, question, follow_up: earlier?.id ?? null, live: live !== null && cur === live,
+      tools: deps.mcpUrl && cur.cwd !== null ? true : false, cwd_head: cur.worktree?.commit ?? null,
       seen_at: turn.seenAt, recalled: turn.recalled, fell_over: tried, steps, ...extra });
     let runId = '';
     let result: { text: string; usage: RunUsage } | null = null;
@@ -947,7 +1055,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       const step = (s: WarmStep): void => {
         turnSteps++;
         firstStep ??= Date.now() - t0;
-        const text = plainStep(s.name, s.label, cur.ctx.cwd);
+        const text = plainStep(s.name, s.label, cur.cwd);
         steps.push(text);
         try {
           onStep({ text });
@@ -965,7 +1073,7 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
           break;
         }
         tried.push(cur.lane);
-        await closeRun(runId, { status: 'failed', manifest: manifestOf(cur), text: null, usage: null, error: 'shed' });
+        await closeRun(runId, { status: 'failed', manifest: manifestOf(cur), text: null, usage: null, error: 'shed', seen: seenForget });
         runId = '';
         retire(cur);
         if (current === cur) current = null;
@@ -994,22 +1102,29 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
     const ms = { ms: { first_delta: firstDelta, first_step: firstStep, total: Date.now() - t0 } };
     if (result === null) {
       const stopped = halted() || (failure instanceof StepError && failure.code === 'halted') || await isHalted(sql, gate);
+      let forgot = false;
       if (runId !== '') {
-        await closeRun(runId, { status: 'failed', manifest: manifestOf(e, ms), text: null, usage: null,
+        forgot = await closeRun(runId, { status: 'failed', manifest: manifestOf(e, ms), text: null, usage: null, seen: seenForget,
           error: stopped ? 'halted' : failure instanceof HalfWay ? 'shed_after_tools' : failure instanceof Error ? failure.name : 'Error' });
       }
       if (stopped) return { ok: false, reason: 'halted', text: HALTED_TEXT };
+      if (forgot) return { ok: false, reason: 'failed', text: FORGOTTEN_TEXT };
       if (failure instanceof HalfWay) return { ok: false, reason: 'failed', text: HALF_WAY_TEXT };
       deps.log?.error('quick: the answer failed', { err: String(failure) });
       return { ok: false, reason: 'failed', text: 'The answer failed. Ask again.' };
     }
     const text = result.text.trim();
     for (const id of turn.recalled) e.recalled.add(id);
-    await closeRun(runId, { status: 'ok', manifest: manifestOf(e, ms), text, usage: result.usage });
+    if (await closeRun(runId, { status: 'ok', manifest: manifestOf(e, ms), text, usage: result.usage, seen: seenForget })) {
+      retire(e, { now: true }); // it holds the forgotten text in its conversation
+      if (current === e) current = null;
+      return { ok: false, reason: 'failed', text: FORGOTTEN_TEXT };
+    }
     if (current === e) last = { id: runId, earlier: { id: runId, eventId: event?.id ?? null, question, answer: text,
       seenAt: turn.seenAt } };
     const target = event === null ? null : await replyTarget(sql, event.id);
-    return { ok: true, answerId: runId, text, canSend: target !== null && QUICK_SEND_TYPES.has(target.type) };
+    return { ok: true, answerId: runId, text, canSend: target !== null && QUICK_SEND_TYPES.has(target.type), project: chip,
+      model: key.model };
   }
 
   const lastUsed = async (): Promise<QuickKey> => {
@@ -1050,6 +1165,13 @@ export function createQuickPool(deps: QuickDeps): QuickPool {
       await spares.get(id);
     },
     async start() {
+      if (deps.worktreesDir) {
+        const dir = deps.worktreesDir;
+        swept = sweepQuickWorktrees(dir, worktreesInUse, deps.log)
+          .then((n) => { if (n > 0) deps.log?.info('quick: worktrees of a stopped serve removed', { n }); })
+          .catch(() => undefined);
+        await swept;
+      }
       if (closed || halted()) return;
       let key: QuickKey;
       try {

@@ -291,7 +291,7 @@ export async function runRemoteCommand(argv: readonly string[], log: Logger): Pr
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { haltSentinelPath, sentinelPresent } = await import('../halt/sentinel.js');
   const { leadLoggedIn, leadLoginDir } = await import('./attach.js');
-  const { remoteArgs, remoteEnv, superviseRemote } = await import('../harness/remote.js');
+  const { superviseRemote } = await import('../harness/remote.js');
   const cfg = loadInstanceConfig();
   const entry = (await readRegistry(cfg.dataDir))[project];
   if (!entry) {
@@ -306,20 +306,13 @@ export async function runRemoteCommand(argv: readonly string[], log: Logger): Pr
   const claudeBin = process.env['SBRAIN_CLAUDE_BIN'] ?? 'claude';
   if (setup) {
     // The same launch in the owner's terminal, once: Claude Code asks to trust the checkout and to enable Remote Control.
+    // It is supervised as the unit's is (a halt kills its tree, a forget restarts it), but never started again.
     if (sentinelPresent(haltSentinelPath())) {
       process.stderr.write('sbrain is halted (sbrain resume --confirm)\n');
       return 75;
     }
-    const { spawn } = await import('node:child_process');
     process.stderr.write(`answer y to the trust and enable questions, check the server registers, then Ctrl-C and run: `
       + `sudo systemctl enable --now sbrain-remote@${project}\n`);
-    return new Promise<number>((resolve) => {
-      const p = spawn(claudeBin, remoteArgs({ project, settingsFile: entry.settings }), { cwd: entry.checkout,
-        env: remoteEnv(process.env, { configDir, project }), stdio: 'inherit' });
-      process.on('SIGINT', () => {}); // the server reads Ctrl-C itself
-      p.once('error', () => resolve(1));
-      p.once('close', (c) => resolve(c ?? 0));
-    });
   }
   // Forgets, when the database is there (a halt needs none of it).
   let sql: Sql | null = null;
@@ -331,13 +324,15 @@ export async function runRemoteCommand(argv: readonly string[], log: Logger): Pr
   }
   const { lastForget } = await import('../gate/forget.js');
   const sup = superviseRemote({ project, checkout: entry.checkout, settingsFile: entry.settings, configDir,
-    claudeBin, sentinel: haltSentinelPath(), log,
+    claudeBin, sentinel: haltSentinelPath(), log, terminal: setup,
     ...(sql ? { forgetSeq: () => lastForget(sql as Sql) } : {}),
     onForget: async () => { await removePlugContexts(cfg.dataDir); },
     knowledgeHead: async () => (await import('../orch/quick.js')).knowledgeHead(cfg.knowledgeDir) });
   const stop = (): void => sup.stop();
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, stop);
+  // In the terminal the server reads Ctrl-C itself (it shares the terminal's process group): this process outlives it.
+  if (setup) process.on('SIGINT', () => {});
+  for (const s of setup ? ['SIGTERM', 'SIGHUP'] as const : ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(s, stop);
   await sup.done;
   await sql?.end({ timeout: 2 });
-  return 0;
+  return setup ? sup.exitCode() ?? 0 : 0;
 }

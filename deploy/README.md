@@ -406,14 +406,16 @@ What `project connect` writes. It changes no file the repository tracks, and ref
   `claude mcp add-json`.
 
 How it behaves:
+- **Messages.** The context file opens with the skills' rules (draft, show, stop; send only when you say so), since
+  Claude Code does not give the checkout's skills to a session in one of the app's worktrees of the default checkout.
 - **Context.** At each session start, a hook builds the context and writes it to the session's `CLAUDE.local.md`.
   Claude Code loads that file whole. A hook's own output is cut at 10,000 characters, which is why the context goes
   through the file. After a resume or a compaction, the hook also prints what is new since the session's last build.
 - **Effects.** Each owner message is its own turn. Asking for something again in a later message is a new effect, and
   the same call repeated within one message is a single effect.
 - **Sending.** In review send mode (the default), a message you tell a session to send lands on your review card.
-- **Halt.** `sudo sbrain halt` kills every server and its sessions within a second, and nothing starts again until
-  `sudo sbrain resume --confirm`.
+- **Halt.** `sudo sbrain halt` kills every server and its sessions within a second, a `--setup` run in a terminal
+  included (it then ends with status 75), and nothing starts again until `sudo sbrain resume --confirm`.
 - **Forget.** `sbrain forget … --confirm` removes the context files. Each running server and its sessions are
   restarted within 5 s, so no session keeps the forgotten text in memory, and again once serve commits the redacted
   notes (a session started in between read them before the commit). Claude Code's own transcripts in the login's
@@ -421,7 +423,7 @@ How it behaves:
 - **Metering.** These sessions talk to Anthropic directly on your login, as Remote Control requires (D-179), so they
   are not metered by sbrain.
 - **Restarts.** The server is restarted when it exits by itself: exit 4 after about 10 minutes without network, exit 69
-  when it cannot register (retried after 30 s). A deploy replaces the hooks and the bridge for the next session. A
+  when it cannot register (retried after 30 s). What it left running in its process group is killed first. A deploy replaces the hooks and the bridge for the next session. A
   running supervisor keeps its own code until `sudo systemctl restart sbrain-remote@<name>`.
 - **Logs.** `journalctl -u sbrain-remote@<name>` shows the server's starts and exits.
 

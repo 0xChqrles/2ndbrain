@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runContext, type ContextIo } from '../src/cli/context.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { forget } from '../src/gate/forget.js';
-import { buildProjectContext, TREE_FILES, UnknownProject, WHOLE_DOCS_BYTES, type ContextDeps } from '../src/orch/context.js';
+import { buildProjectContext, TREE_FILES, UnknownProject, WHOLE_DOCS_BYTES, type ContextDeps, shown } from '../src/orch/context.js';
 import { reindex } from '../src/orch/knowledge.js';
 import { commit, NOW, put, renderScore, scoreContext, seedContextEval, ZONE, type Seeded } from './support/context-eval.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -84,6 +84,29 @@ describe.skipIf(!TEST_DB_URL)('the project context (live database)', () => {
     const after = await buildProjectContext(deps(), 'kestrel');
     expect(after.text).not.toContain('4,000 readings per second');
     expect(after.items).not.toContain(s.ids['loadtest']);
+  });
+
+  it('leaves bulk mail that names the project out, and shows the start of a long message', async () => {
+    const add = async (text: string, extra: Record<string, unknown>): Promise<string> => {
+      const [r] = await db.sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+        VALUES ('slack-work', 'work', 'in', ${`bulk:${text.length}:${Object.keys(extra).length}`}, 1, '2026-12-17T07:00:00Z',
+          ${`bulk:${text.length}`}, ${text}, '\x01', 'external') RETURNING id::text`;
+      await db.sql`INSERT INTO event_stages (event_id, stage, result) VALUES (${r!.id}, 'normalize', ${db.sql.json({ kind: 'message',
+        conversation: { key: 'c', type: 'channel', title: '#news' }, author: null, mentions_owner: false, badges: [], forwarded: null,
+        attachments: [], invalidated: [], ...extra })})`;
+      return r!.id;
+    };
+    const promo = await add('Kestrel sale: 40% off every falconry glove this week only.', { no_triage: 'promotions' });
+    const long = await add(`Kestrel release notes.\n\n\n\n   \n${'A changed line of the long log. '.repeat(200)}THE-VERY-END`, {});
+    const c = await buildProjectContext(deps(), 'kestrel');
+    expect(c.items).not.toContain(promo);
+    expect(c.text).not.toContain('falconry glove');
+    expect(c.items).toContain(long);
+    expect(c.text).toContain('Kestrel release notes.\n  \n  A changed line');
+    expect(c.text).not.toContain('THE-VERY-END');
+    expect(c.text).toMatch(/\[…\] \(\+\d+ characters\)/);
+    expect(shown('short\n\n\n\nnote  \n')).toBe('short\n\nnote');
   });
 
   it('a large repository: its root docs whole, its directories and Markdown paths, its commits', async () => {

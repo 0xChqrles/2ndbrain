@@ -8,6 +8,7 @@ import { JOURNAL } from './day.js';
 import { correctionGuidance, memoryLanguage } from './memory-language.js';
 import { DeferJobError, enqueue } from './jobs.js';
 import { gitOrThrow, readBlobs } from './knowledge.js';
+import { idsOf, ReportError, type ReportProblem } from './reports.js';
 
 export const INITIAL_KEY = 'retrospective:initial';
 export type ReviewKind = 'initial' | 'monthly';
@@ -135,25 +136,72 @@ export async function prepareReview(sql: Db, wt: string, review: Review) {
   writeFileSync(join(wt, '.sbrain/review.json'), JSON.stringify({ ...review, sources, dialogues }, null, 2));
 }
 
-const report = z.object({ findings: z.array(z.object({
-  text: z.string().trim().min(1), evidence: z.array(z.uuid()).min(1), inferred: z.boolean(),
-})) });
+const REVIEW_FILE = '.retrospective.json';
+const REVIEW_LABEL = 'the retrospective report';
 
-export async function finishReview(sql: Db, wt: string, review: Review) {
-  const file = join(wt, '.retrospective.json');
-  const { findings } = report.parse(JSON.parse(readFileSync(file, 'utf8')));
-  const ids = [...new Set(findings.flatMap((f) => f.evidence))];
-  const known = await sql`SELECT id FROM events WHERE id=ANY(${ids}::uuid[]) AND erased_at IS NULL
-    UNION SELECT id FROM messages WHERE id=ANY(${ids}::uuid[])`;
-  if (ids.length !== known.length) throw new Error('retrospective: unknown or erased evidence');
+/**
+ * The retrospective's report read without throwing (D-442): the findings code can file and every problem. A finding
+ * with no text is left out; evidence that is not an event or message sbrain holds (unerased) is dropped (a finding left
+ * with none is left out); `inferred` that is not a boolean reads as true ([unverified]). `findings` is null when the
+ * report is missing, unparseable or not an object with a findings array: the review cannot be filed.
+ */
+export async function readReview(sql: Db, wt: string): Promise<{ findings: { text: string; evidence: string[]; inferred: boolean }[] | null;
+  problems: ReportProblem[] }> {
+  const problems: ReportProblem[] = [];
+  const note = (entry: number | null, problem: string, settled: string): void => {
+    problems.push({ file: REVIEW_FILE, label: REVIEW_LABEL, entry, problem, settled });
+  };
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(join(wt, REVIEW_FILE), 'utf8'));
+  } catch (e) {
+    note(null, (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'the report is missing' : 'the report is not valid JSON', 'the review was not filed');
+    return { findings: null, problems };
+  }
+  const raw = data !== null && typeof data === 'object' ? (data as { findings?: unknown }).findings : undefined;
+  if (!Array.isArray(raw)) {
+    note(null, 'the report is not an object with a findings array', 'the review was not filed');
+    return { findings: null, problems };
+  }
+  const all = [...new Set(raw.flatMap((f: unknown) => f !== null && typeof f === 'object' ? idsOf((f as { evidence?: unknown }).evidence).ids : []))];
+  const known = new Set(all.length === 0 ? [] : (await sql<{ id: string }[]>`
+    SELECT id::text FROM events WHERE id=ANY(${all}::uuid[]) AND erased_at IS NULL
+    UNION SELECT id::text FROM messages WHERE id=ANY(${all}::uuid[])`).map((r) => r.id.toLowerCase()));
+  const findings: { text: string; evidence: string[]; inferred: boolean }[] = [];
+  raw.forEach((f: unknown, i) => {
+    const n = i + 1;
+    if (f === null || typeof f !== 'object' || Array.isArray(f)) return note(n, 'the finding is not an object', 'left out');
+    const o = f as Record<string, unknown>;
+    if (typeof o['text'] !== 'string' || o['text'].trim() === '') return note(n, 'text is missing or empty', 'left out');
+    const ev = idsOf(o['evidence']);
+    const evidence = ev.ids.filter((id) => known.has(id));
+    const unknown = ev.ids.filter((id) => !known.has(id));
+    if (ev.other > 0) note(n, 'evidence holds something other than ids', evidence.length ? 'only its ids were kept' : 'left out');
+    if (unknown.length) note(n, `evidence ${unknown.join(' ')} ${unknown.length === 1 ? 'is not the id of a record' : 'are not ids of records'}`
+      + ' sbrain holds (unknown or erased)', evidence.length ? 'dropped' : 'left out');
+    if (!evidence.length) {
+      if (ev.other === 0 && !unknown.length) note(n, 'evidence is empty', 'left out');
+      return;
+    }
+    if (typeof o['inferred'] !== 'boolean') note(n, 'inferred is not true or false', 'filed as inferred ([unverified])');
+    findings.push({ text: o['text'].replace(/\s+/g, ' ').trim(), evidence, inferred: o['inferred'] !== false });
+  });
+  return { findings, problems };
+}
+
+/** Files the review's findings, settled per finding; what code settled is returned for "To check". */
+export async function finishReview(sql: Db, wt: string, review: Review): Promise<ReportProblem[]> {
+  const { findings, problems } = await readReview(sql, wt);
+  if (!findings) throw new ReportError(`retrospective: ${problems.map((p) => p.problem).join('; ')}`);
   const lines = ['# Rétrospective · ' + review.period, 'Bilan du ' + review.date];
   for (const f of findings) {
-    lines.push('- ' + (f.inferred ? '[unverified] ' : '') + f.text.replace(/\s+/g, ' ') + ' · evidence ' + f.evidence.join(' '));
+    lines.push('- ' + (f.inferred ? '[unverified] ' : '') + f.text + ' · evidence ' + f.evidence.join(' '));
   }
   if (!findings.length) lines.push('Aucun élément nouveau suffisamment étayé.');
   const folder = join(wt, 'archive/retrospectives');
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, review.period + '.md'), lines.join('\n\n') + '\n');
-  rmSync(file);
+  rmSync(join(wt, REVIEW_FILE));
   rmSync(join(wt, '.sbrain/review.json'));
+  return problems;
 }

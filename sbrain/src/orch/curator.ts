@@ -21,6 +21,9 @@
 //   long lists      before the session each citation list of more than 5 ids reads as a short reference, and every list
 //                   is whole again before anything parses evidence or commits (compactWorktree, expandWorktree; a
 //                   reference a report took in its text, expandStrays; D-436)
+//   reports         the sleep, retrospective and relationships reports are read without throwing; their problems go back
+//                   to the same session (resumed) while a turn lowers their count, then code settles the rest per entry,
+//                   under "To check"; a day it cannot file waits for the next night in the root's watermark (D-442)
 //   mergeWorktree   the merge, shared with the absorb pass (orch/absorb.ts, D-349), which names its own crash point
 //   inbox/          the owner's drop folder (D-357): the root's run files each item into the memory files and deletes it
 //                   (README.md stays, put back by code). The owner's own content (inbox items, the files the owner's
@@ -40,15 +43,18 @@ import { compactTree, expandStray, expandTree, holdsKey, mayHoldRef, type LostRe
 import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { uuidOf } from '../gate/drafts.js';
+import { isHalted } from '../gate/gateway.js';
 import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
-import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepareReview, reviewPrompt, waitForHistory,
+import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepareReview, readReview, reviewPrompt, waitForHistory,
   type Review, type ReviewKind } from './retrospective.js';
+import { readPairs } from './relationships.js';
+import { problemLines, repairPrompt, type ReportProblem } from './reports.js';
 import { memoryLanguage } from './memory-language.js';
 import { neonReview } from './neon-review.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
-import { fileSleep, pendingSleep, prepareSleep, sleepPrompt, type SleepDay } from './sleep.js';
+import { fileSleep, pendingSleep, prepareSleep, sleepProblems, sleepPrompt, type SleepDay } from './sleep.js';
 import { localParts, zonedTime } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { abortStaleMerge, COMMIT_IDENTITY, commitPaths, git, gitOrThrow, gitRun, indexable, lockError, readBlobs, reindex, serialized,
@@ -564,6 +570,10 @@ const CuratorOutput = z.object({
   tools: z.record(z.string(), z.number()),
   numstat: z.array(z.object({ path: z.string(), added: z.number().nullable(), deleted: z.number().nullable() })),
   rewritten: z.array(z.string()),
+  /** The days whose sleep could not be filed: the root's watermark names them for the next night (D-442). */
+  unfiled: z.array(z.iso.date()).default([]),
+  /** The reports' problem count after the session and after each follow-up turn (D-442). */
+  repairs: z.array(z.number()).default([]),
 });
 
 interface RunContext {
@@ -591,14 +601,15 @@ export function curatorRef(root: string, base: string): string {
   return uuidOf(sha256(`curator:${root}@${base}`));
 }
 
-async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: string, c: RunContext, signal?: AbortSignal): Promise<string> {
+async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: string, c: RunContext, signal?: AbortSignal)
+  : Promise<{ tip: string; unfiled: string[] }> {
   const { sql } = deps;
   const ref = curatorRef(c.review ? 'retrospective/' + c.review.period : c.root, c.base);
   const [done] = await sql<{ output: unknown }[]>`
     SELECT output FROM runs WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'curator' AND trigger_ref = ${ref} AND status = 'ok'`;
   if (done) {
-    const tip = (done.output as { tip?: unknown } | null)?.tip;
-    if (typeof tip === 'string' && tip === await revParse(dir, c.branch)) return tip;
+    const stored = CuratorOutput.safeParse(done.output);
+    if (stored.success && stored.data.tip === await revParse(dir, c.branch)) return { tip: stored.data.tip, unfiled: stored.data.unfiled };
     // Its branch is gone (dropped after a conflict on this same HEAD): the run no longer stands, make it again.
     await sql`UPDATE runs SET status = 'failed', error = 'curator_branch_lost'
               WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'curator' AND trigger_ref = ${ref} AND status = 'ok'`;
@@ -625,7 +636,7 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: s
     onOk: async (tx, o) => {
       const r = CuratorOutput.parse(o);
       await tx`UPDATE runs SET context_manifest = context_manifest || ${tx.json({ tools: r.tools, numstat: r.numstat as unknown as JsonObject[],
-        rewritten: r.rewritten })}
+        rewritten: r.rewritten, unfiled: r.unfiled, repairs: r.repairs })}
                WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'curator' AND trigger_ref = ${ref} AND status = 'ok'`;
     } },
   async (auth) => {
@@ -641,32 +652,70 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: s
     }
     let text: string;
     let view: WorktreeView | null = null;
+    const repairs: number[] = [];
     if (neon && people) {
       text = (await neonReview(c.wt, people, neon, auth)).text;
     } else {
       if (!port) throw new PermanentJobError('no agent runner in this process');
       view = await compactWorktree(c.wt, c.base);
-      const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
-        idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
-        ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
-        ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
-        onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
-      if (r.usage) auth.onUsage?.(r.usage);
+      const turn = async (p: string, resume: string | null) => {
+        const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt: p,
+          directives: [], ...(resume !== null ? { resume } : {}), idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
+          ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+          ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
+          ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
+          onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
+        if (r.usage) auth.onUsage?.(r.usage);
+        return r;
+      };
+      const r = await turn(prompt, null);
       text = r.text;
-      // The full lists back before the reports, the profiles and the measures read the files.
+      // D-442: every problem of the reports goes back to the same session, in the same worktree and with the same view,
+      // as long as a turn lowers their count. The reports are dot files the view leaves alone.
+      const check = async (): Promise<ReportProblem[]> => [...sleepProblems(c.wt, c.sleep),
+        ...(c.review ? (await readReview(sql, c.wt)).problems : []), ...(people ? (await readPairs(sql, c.wt)).problems : [])];
+      let problems = await check();
+      repairs.push(problems.length);
+      let session = r.engineSessionId;
+      while (problems.length > 0 && session !== null) {
+        let again: Awaited<ReturnType<typeof turn>>;
+        try {
+          again = await turn(repairPrompt(problems), session);
+        } catch (err) {
+          // A halt or a lost lease ends the run; any other failure of the follow-up leaves the problems to code.
+          if (signal?.aborted || await isHalted(sql, deps.gate)) throw err;
+          deps.log?.warn('curator: report repair turn failed', { root: c.root, error: err instanceof Error ? err.name : 'Error' });
+          break;
+        }
+        session = again.engineSessionId ?? session;
+        const left = await check();
+        repairs.push(left.length);
+        deps.log?.info('curator: report repair turn', { root: c.root, round: repairs.length - 1, before: problems.length, after: left.length });
+        const fewer = left.length < problems.length;
+        problems = left;
+        if (!fewer) break;
+      }
+      // The full lists back, after the last turn, before the reports, the profiles and the measures read the files.
       addToCheck(c.wt, c.root, lostLines(await expandWorktree(c.wt, view), c.date, c.base));
     }
-    fileSleep(c.wt, c.sleep);
-    if (c.review) await finishReview(sql, c.wt, c.review);
-    if (people) await finishSynthesis(sql, c.wt, c.observations, people);
+    // What is still wrong is settled by code, entry by entry, and listed under "To check" (D-442); a day that cannot be
+    // filed waits for the next night, the others are filed.
+    const slept = fileSleep(c.wt, c.sleep);
+    const settled = [...slept.problems];
+    if (c.review) settled.push(...await finishReview(sql, c.wt, c.review));
+    if (people) settled.push(...await finishSynthesis(sql, c.wt, c.observations, people));
+    addToCheck(c.wt, c.root, problemLines(settled, c.date));
+    if (settled.length > 0) deps.log?.info('curator: reports settled by code', { root: c.root, problems: settled.length,
+      filed: slept.filed.length, unfiled: slept.unfiled.length });
     // A reference the session put in a report's text is never committed (D-436).
     if (view) addToCheck(c.wt, c.root, lostLines(await expandStrays(c.wt, view), c.date, c.base));
     const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
       ...(c.review ? { message: 'Retrospective · ' + c.review.period } : c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
         + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });
-    return { text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten };
+    return { text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten, unfiled: slept.unfiled, repairs };
   }, (o) => CuratorOutput.parse(o) as unknown as JsonObject);
-  return CuratorOutput.parse(out).tip;
+  const o = CuratorOutput.parse(out);
+  return { tip: o.tip, unfiled: o.unfiled };
 }
 
 export type CuratorResult = 'merged' | 'nothing' | 'conflict';
@@ -716,10 +765,11 @@ async function curate(deps: OrchDeps, port: AgentRunPort | undefined, dir: strin
     first ??= p.watermark;
     const owned = await ownerEdits(dir, p.watermark, base, root);
     const clarifications = !review && root === 'root' ? await ownerClarifications(dir, base) : [];
-    const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
+    const { tip, unfiled } = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
       ownerEdits: owned, clarifications, sleep, observations, review, wt, branch }, signal);
+    // A day sleep could not file is named in the root's watermark, so the next night takes it again (D-442).
     const merged = await mergeWorktree(dir, { tip, key: review ? 'retrospective' : root,
-      mark: review ? { commit: base, period: review.period, date: review.date } : { commit: base },
+      mark: review ? { commit: base, period: review.period, date: review.date } : unfiled.length ? { commit: base, unfiled } : { commit: base },
       message: review ? 'Merge retrospective · ' + review.period : `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`
         + `${inbox.length > 0 ? ` and ${inbox.length} inbox item${inbox.length === 1 ? '' : 's'}` : ''} up to ${base.slice(0, 12)}` });
     await dropWorktree(dir, wt, branch);

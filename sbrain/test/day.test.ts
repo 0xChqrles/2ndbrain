@@ -85,7 +85,7 @@ it('carries forward an open situation and retires it on later evidence, without 
     conversation: 'lunch', thread: null }] };
   const doc = renderJournal(data, result(id));
   expect(doc).toContain('[unverified]');
-  expect(() => renderJournal(data, result(randomUUID()))).toThrow('unknown evidence');
+  expect(() => renderJournal(data, result(randomUUID()))).toThrow('sleep: 2026-12-07: no summary entry with evidence of the day is left');
   const files = new Map([[path, doc]]);
   expect(activeJournal(files, '2026-12-09').map((x) => x.id)).toEqual([`${path}#3`]);
   files.set('journal/2026/2026-12-08.md', renderJournal({ ...data, day: '2026-12-08' }, [
@@ -337,7 +337,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     deps.steps.agentRun = {
       missionWorkspace: async () => { throw new Error('unexpected mission'); },
       run: async (i) => {
-        expect(i.prompt).toContain('natural French');
+        if (!i.resume) expect(i.prompt).toContain('natural French');
         if (i.purpose === 'absorb') {
           const revisit = i.prompt.includes('Retrospective replay');
           const id = revisit ? fresh : old;
@@ -355,12 +355,17 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
         if (meta.period === 'initial') {
           expect(facts).toContain(old);
           expect(facts).toContain(fresh);
-          expect(i.prompt).toContain('ChatGPT');
+          if (!i.resume) expect(i.prompt).toContain('ChatGPT');
         } else expect(facts).toBe('');
+        // An unknown citation the follow-up turn corrects once told (D-442).
+        if (i.resume) {
+          expect(i.prompt).toContain('- .retrospective.json, entry 1: evidence ');
+          invalid = false;
+        }
         writeFileSync(join(i.cwd!, '.retrospective.json'), JSON.stringify({ findings: [
           { text: 'Shifted focus', evidence: [old, invalid ? randomUUID() : fresh], inferred: true },
         ] }));
-        return { text: 'Reviewed.', engineSessionId: null };
+        return { text: 'Reviewed.', engineSessionId: 'review' };
       },
     };
     await expect(curatorStage(deps, job)).rejects.toBeInstanceOf(DeferJobError);
@@ -375,9 +380,8 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
       VALUES ('codex','main','openai','7d','allowed',0.1, now() + interval '1 day',now())`;
     deps.picker = createLanePicker({ sql: db.sql, lanes: { claude: [], codex: [{ account: 'main' }], gemini: null },
       models: defaultModels() });
-    await expect(curatorStage(deps, job)).rejects.toThrow('unknown or erased evidence');
-    expect(await lastReview(dir, 'HEAD')).toBeUndefined();
-    invalid = false;
+    expect(await curatorStage(deps, job)).toBe('merged');
+    expect(invalid).toBe(false);
     const { curator } = pipelineHandlers(deps);
     await drainJobs(db.sql, { handlers: { curator: curator! } });
     expect(await lastReview(dir, 'HEAD')).toEqual({ period: 'initial', date: day });
@@ -460,15 +464,19 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
           writeFileSync(join(i.cwd!, pair[j]!), 'sbrain-mention: ' + id + '\n# ' + name + '\n- Member · evidence ' + id);
         }
         writeFileSync(join(i.cwd!, '.sleep-2026-12-07.json'), JSON.stringify(result(id)));
+        // A citation the follow-up turn corrects once told (D-442).
+        if (i.resume) {
+          expect(i.prompt).toContain('- .relationships.json, entry 1: evidence ');
+          invalid = false;
+        }
         writeFileSync(join(i.cwd!, '.relationships.json'), JSON.stringify([
           { pair, kind: 'reported', text: 'Alex reported co-founders.', evidence: [invalid ? randomUUID() : id] },
         ]));
-        return { text: 'Filed.', engineSessionId: null };
+        return { text: 'Filed.', engineSessionId: 'night' };
       },
     };
-    await expect(curatorStage(deps, job)).rejects.toThrow('relationship citation');
-    invalid = false;
     expect(await curatorStage(deps, job)).toBe('merged');
+    expect(invalid).toBe(false);
     expect(existsSync(join(dir, '.relationships.json'))).toBe(false);
     const file = pairPath(pair);
     for (const text of ['Sammy', 'Jo', 'Sammy and Jo']) {
@@ -506,8 +514,10 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
         return { text: 'Filed the day.', engineSessionId: null };
       },
     };
-    await expect(curatorStage(deps, job)).rejects.toThrow('unknown evidence');
+    // Nothing filed for a day without a summary: it waits, and the owner sees why (D-442).
+    expect(await curatorStage(deps, job)).toBe('merged');
     expect(existsSync(join(dir, path))).toBe(false);
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toContain('the sleep report of 2026-12-07: entry 1: evidence ');
     expect(await curatorStage(deps, job)).toBe('merged');
     expect(existsSync(join(dir, '.sbrain/sleep/2026-12-07.jsonl'))).toBe(false);
     expect(await curatorStage(deps, job)).toBe('nothing');

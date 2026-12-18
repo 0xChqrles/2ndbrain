@@ -7,6 +7,7 @@ import type { Db } from '../core/db.js';
 import { profileIds } from '../harness/knowledge.js';
 import { finishPairs, pairInstructions, storePairs } from './relationships.js';
 import { gitOrThrow } from './knowledge.js';
+import { ReportError, type ReportProblem } from './reports.js';
 
 export const Observation = z.object({
   topic: z.string().trim().min(1),
@@ -121,7 +122,7 @@ export function reconcileProfiles(wt: string, people: Map<string, Person>) {
       continue;
     }
     if (!ids.length) {
-      if (!mentionAnchor(body)) throw new Error('person profile missing its entity binding or cited mention');
+      if (!mentionAnchor(body)) throw new ReportError('person profile missing its entity binding or cited mention');
       continue;
     }
     const all = [...new Set(ids.flatMap((id) => people.get(id)?.ids ?? [id]))];
@@ -169,7 +170,8 @@ export async function prepareSynthesis(sql: Db, wt: string, paths: string[]) {
   return people;
 }
 
-export async function finishSynthesis(sql: Db, wt: string, paths: string[], people: Map<string, Person>) {
+/** What code settled in the relationships report is returned for "To check" (D-442); a profile that fails a check fails the run. */
+export async function finishSynthesis(sql: Db, wt: string, paths: string[], people: Map<string, Person>): Promise<ReportProblem[]> {
   // Existing links and unique contacts need no new citations. For new links, require
   // a direct owner source or evidence from each identity. A matching name is insufficient.
   for (const { ids: group, body } of profilesAt(wt)) {
@@ -178,14 +180,14 @@ export async function finishSynthesis(sql: Db, wt: string, paths: string[], peop
       if (anchor) {
         const [record] = await sql`SELECT id FROM events WHERE id=${anchor} AND erased_at IS NULL
           UNION ALL SELECT id FROM messages WHERE id=${anchor} AND author='owner'`;
-        if (!record) throw new Error('unknown or erased relationship evidence');
+        if (!record) throw new ReportError('unknown or erased relationship evidence');
       }
       continue;
     }
     const accounts = new Set<Person>();
     for (const id of group) {
       const account = people.get(id);
-      if (!account) throw new Error('unknown person in synthesized profile');
+      if (!account) throw new ReportError('unknown person in synthesized profile');
       accounts.add(account);
     }
     if (accounts.size < 2) continue;
@@ -195,14 +197,15 @@ export async function finishSynthesis(sql: Db, wt: string, paths: string[], peop
       WHERE id=ANY(${refs}::uuid[]) AND erased_at IS NULL
       UNION ALL SELECT NULL, true FROM messages WHERE id=ANY(${refs}::uuid[]) AND author='owner'`;
     if (!sources.some((s) => s.owner) && [...accounts].some((a) => !sources.some((s) => s.author && a.ids.includes(s.author)))) {
-      throw new Error('a new cross-account link needs cited evidence');
+      throw new ReportError('a new cross-account link needs cited evidence');
     }
     const person = { ids: [...accounts].flatMap((a) => a.ids), apps: [], names: [] };
     for (const id of person.ids) people.set(id, person);
   }
-  await finishPairs(sql, wt, reconcileProfiles(wt, people));
+  const problems = await finishPairs(sql, wt, reconcileProfiles(wt, people));
   for (const path of paths) rmSync(join(wt, path), { force: true });
   for (const file of ['people.json', 'observations.jsonl']) rmSync(join(wt, '.sbrain', file), { force: true });
+  return problems;
 }
 
 export const synthesisPrompt = `

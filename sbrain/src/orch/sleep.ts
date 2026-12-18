@@ -33,7 +33,10 @@ const entry = z.object({
     by: z.string().trim().min(1).nullish(),
     about: z.string().trim().min(1).nullish(),
     waits: z.string().trim().min(1).nullish(),
-    against: z.array(z.uuid()).default([]),
+    // A session sometimes writes one id, or a sentence, where the list of ids goes: the ids are kept, anything else is
+    // left out, and the night is filed (a whole sleep was lost to one such field on 2026-12-18).
+    against: z.preprocess((v) => (v === null || v === undefined ? [] : Array.isArray(v) ? v : [v])
+      .filter((x: unknown) => typeof x === 'string' && z.uuid().safeParse(x).success), z.array(z.uuid())).default([]),
   }).nullish(),
 });
 

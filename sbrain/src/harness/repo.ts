@@ -11,6 +11,9 @@
 //                fast-forwards a Lead's branch to the base's default branch when it can (never losing work).
 //   lease        one session at a time in a Lead's worktree, across processes (leaseLeadWorktree, `<dir>.lease`): a
 //                run that finds it busy works in a side worktree on a branch of its own off the Lead's (D-274).
+//   quick        each quick-answer process its own worktree `<worktrees>/quick/<slug>.<id>` on branch
+//                `quick/<slug>.<id>` off the base's upstream (quickWorktree), removed when the process is retired:
+//                two processes never share a directory, and each starts on the upstream's newest commit (D-438).
 //
 // Git runs with the user's own config (identity, credential helper: agents push from their worktrees) and never
 // prompts (GIT_TERMINAL_PROMPT=0, timeouts), so a private or missing repo fails instead of hanging.
@@ -235,7 +238,11 @@ export function ensureWorktree(o: { base: string; dir: string; branch: string; l
         if (!(await isWorktreeOf(o.base, o.dir))) throw err;
       }
     } else {
-      await git(['-C', o.dir, 'merge', '--ff-only', '--quiet', start], T, o.dir).catch(() => undefined);
+      await git(['-C', o.dir, 'merge', '--ff-only', '--quiet', start], T, o.dir).catch((err: unknown) => {
+        // Diverged, or uncommitted work in the way: left as it is (never losing work), and said.
+        o.log?.warn('worktree not fast-forwarded: it stays on its commit', { dir: o.dir, branch: o.branch,
+          err: String(err instanceof Error ? err.message : err).slice(0, 200) });
+      });
     }
     const { stdout } = await git(['-C', o.dir, 'rev-parse', 'HEAD'], T, o.dir);
     return { dir: o.dir, branch: o.branch, commit: stdout.trim(), status };
@@ -352,32 +359,95 @@ export async function leaseLeadWorktree(o: { base: string; dir: string; branch: 
 async function sideWorktree(o: { base: string; dir: string; branch: string; log?: Logger }): Promise<LeadLease> {
   const T = 60_000;
   const id = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
-  const dir = `${o.dir}.run-${id}`;
-  const branch = `${o.branch}.run-${id}`;
   const own = await git(['-C', o.base, 'show-ref', '--verify', '--quiet', `refs/heads/${o.branch}`], T, o.base).then(() => true, () => false);
   const start = own ? `refs/heads/${o.branch}` : await upstreamRef(o.base);
-  await git(['-C', o.base, 'worktree', 'add', '--quiet', '-b', branch, dir, start], T, o.base);
+  const w = await runWorktree({ base: o.base, dir: `${o.dir}.run-${id}`, branch: `${o.branch}.run-${id}`, start,
+    ...(o.log ? { log: o.log } : {}) });
+  o.log?.warn('the Lead\'s worktree is busy (another session): this run works in a side worktree', { dir: w.dir, branch: w.branch });
+  return { ...w, leadBranch: o.branch, side: true };
+}
+
+/** A worktree of one run, and its removal (kept when it has uncommitted work; its branch kept when it has commits). */
+export interface RunWorktree extends Worktree {
+  /** Idempotent; never throws. */
+  release(): Promise<void>;
+}
+
+/** A new worktree `dir` on a new branch `branch` from `start`, removed by release() unless it holds work. */
+async function runWorktree(o: { base: string; dir: string; branch: string; start: string; log?: Logger }): Promise<RunWorktree> {
+  const T = 60_000;
+  const { dir, branch } = o;
+  await mkdir(dirname(dir), { recursive: true });
+  await serialized(`base:${resolve(o.base)}`, () => git(['-C', o.base, 'worktree', 'add', '--quiet', '-b', branch, dir, o.start], T, o.base));
   const commit = (await git(['-C', dir, 'rev-parse', 'HEAD'], T, dir)).stdout.trim();
-  o.log?.warn('the Lead\'s worktree is busy (another session): this run works in a side worktree', { dir, branch });
   let released = false;
-  return { dir, branch, commit, status: 'created', leadBranch: o.branch, side: true, release: async () => {
+  return { dir, branch, commit, status: 'created', release: async () => {
     if (released) return;
     released = true;
     try {
       const dirty = await git(['-C', dir, 'status', '--porcelain'], T, dir).then((r) => r.stdout.trim() !== '', () => true);
       if (dirty) {
-        o.log?.warn('side worktree kept: it has uncommitted work', { dir, branch });
+        o.log?.warn('worktree kept: it has uncommitted work', { dir, branch });
         return;
       }
       const ahead = await git(['-C', o.base, 'rev-list', '--count', `${commit}..refs/heads/${branch}`], T, o.base)
         .then((r) => Number(r.stdout.trim()), () => 1);
-      await removeWorktree(o.base, dir);
+      await serialized(`base:${resolve(o.base)}`, () => removeWorktree(o.base, dir));
       if (ahead === 0) await git(['-C', o.base, 'branch', '-D', '--quiet', branch], T, o.base).catch(() => undefined);
-      else o.log?.info('side branch kept with the run\'s commits', { branch, commits: ahead });
+      else o.log?.info('branch kept with the run\'s commits', { branch, commits: ahead });
     } catch {
       // cleanup only: the worktree stays where it is
     }
   } };
+}
+
+/** The directory names quickWorktree makes under `<worktrees>/quick/`: `<slug>.q<id>`. */
+const QUICK_DIR_RE = /^[a-z0-9][a-z0-9_-]{0,31}\.q[0-9a-z]+-[0-9a-f]{6}$/;
+
+/**
+ * A quick-answer process's own worktree of `base` (see the header): `<worktreesDir>/quick/<slug>.q<id>` on a new branch
+ * of the same name under `quick/`, from the upstream's newest commit (upstreamRef).
+ */
+export async function quickWorktree(o: { base: string; worktreesDir: string; slug: string; log?: Logger }): Promise<RunWorktree> {
+  const id = `q${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+  return runWorktree({ base: o.base, dir: join(o.worktreesDir, 'quick', `${o.slug}.${id}`), branch: `quick/${o.slug}.${id}`,
+    start: await upstreamRef(o.base), ...(o.log ? { log: o.log } : {}) });
+}
+
+/**
+ * Boot recovery for the quick worktrees a stopped serve left (its processes are gone): each `<slug>.q<id>` directory
+ * under `<worktreesDir>/quick/` but those in `inUse` is removed as release() would (kept with uncommitted work, its
+ * branch kept with commits). Returns how many were removed.
+ */
+export async function sweepQuickWorktrees(worktreesDir: string, inUse: ReadonlySet<string> = new Set(), log?: Logger): Promise<number> {
+  const T = 60_000;
+  const root = join(worktreesDir, 'quick');
+  let n = 0;
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const dir = join(root, name);
+    if (!QUICK_DIR_RE.test(name) || inUse.has(dir)) continue;
+    try {
+      const common = (await git(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], T, dir)).stdout.trim();
+      const base = (await git(['-C', common, 'rev-parse', '--is-bare-repository'], T, common)).stdout.trim() === 'true'
+        ? common : dirname(common);
+      const commit = (await git(['-C', dir, 'rev-parse', 'HEAD'], T, dir)).stdout.trim();
+      const w = { base, dir, branch: `quick/${name}`, commit };
+      const dirty = await git(['-C', dir, 'status', '--porcelain'], T, dir).then((r) => r.stdout.trim() !== '', () => true);
+      if (dirty) {
+        log?.warn('quick worktree kept: it has uncommitted work', { dir });
+        continue;
+      }
+      const start = await upstreamRef(base);
+      const ahead = await git(['-C', base, 'rev-list', '--count', `${start}..refs/heads/${w.branch}`], T, base)
+        .then((r) => Number(r.stdout.trim()), () => 1);
+      await serialized(`base:${resolve(base)}`, () => removeWorktree(base, dir));
+      if (ahead === 0) await git(['-C', base, 'branch', '-D', '--quiet', w.branch], T, base).catch(() => undefined);
+      n++;
+    } catch {
+      // not a worktree any more, or git failed: left where it is
+    }
+  }
+  return n;
 }
 
 /** A worktree's HEAD, or null when it can't be read (a mission's report names it, D-281). */

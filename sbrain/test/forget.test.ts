@@ -202,11 +202,11 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // Quick answers (D-428): one run each, trigger `quick` and a fresh ref; the message answered is in the manifest. The
     // answer to the forgotten message loses its text and question though neither shows the marker; others lose theirs
     // when the question or the text copies it; an answer to another message that copies nothing stays.
-    const quickRun = async (eventId: string | null, question: string, text: string): Promise<string> => {
+    const quickRun = async (eventId: string | null, question: string, text: string, steps: string[] = ['Reading docs/plan.md']): Promise<string> => {
       const [r] = await db.sql<{ id: string }[]>`
         INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
         VALUES ('main', 'step', 'quick', uuidv7(), uuidv7(), 'x',
-                ${db.sql.json({ event_id: eventId, question, recalled: [], seen_at: null })}, 'ok', ${db.sql.json({ text })})
+                ${db.sql.json({ event_id: eventId, question, recalled: [], seen_at: null, steps })}, 'ok', ${db.sql.json({ text })})
         RETURNING id::text`;
       return r?.id ?? '';
     };
@@ -215,6 +215,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const quickAsked = await quickRun(null, `What do I say to "${ASK}"?`, 'Say yes, Friday.');
     const quickQuoted = await quickRun(null, 'What did Alex ask?', `Alex asked: ${ASK_QUOTE}`);
     const quickOther = await quickRun(otherEvent, 'Is the README done?', 'Yes, tidied.');
+    // Its tool steps (D-438) say what was looked for: one whose steps alone copy the marker loses them, and only them.
+    const quickStep = await quickRun(otherEvent, 'Which strategy is it?', 'The new one.', [`Searching the memory: ${ASK_QUOTE}`, 'Reading README.md']);
     const before = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
     expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief', 'missions.review']));
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
@@ -228,6 +230,10 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       { id: quickAsked, text: null, question: '[forgotten]', event: null },
       { id: quickQuoted, text: null, question: '[forgotten]', event: null },
       { id: quickOther, text: 'Yes, tidied.', question: 'Is the README done?', event: otherEvent }]);
+    expect(await db.sql`SELECT id::text, context_manifest->'steps' AS steps, output->>'text' AS text FROM runs
+      WHERE id IN (${quickOf}, ${quickAsked}, ${quickQuoted}, ${quickOther}, ${quickStep}) ORDER BY id`).toEqual([
+      { id: quickOf, steps: [], text: null }, { id: quickAsked, steps: [], text: null }, { id: quickQuoted, steps: [], text: null },
+      { id: quickOther, steps: ['Reading docs/plan.md'], text: 'Yes, tidied.' }, { id: quickStep, steps: [], text: 'The new one.' }]);
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
     expect((await db.sql`SELECT seq FROM mission_events WHERE run_id = ${otherRun} ORDER BY seq`).map((e) => e['seq'])).toEqual([1, 2]);

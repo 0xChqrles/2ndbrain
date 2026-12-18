@@ -224,10 +224,10 @@ const RECORD_CHARS = 1_200;
 /**
  * The dated view as a block (D-422): what is open or settled, then the conversations around what retrieval found, in
  * order. Only what this conversation has not seen; nothing new, no block. `given`: the records the turn's other blocks
- * already show whole.
+ * already show whole; `asOf`: the label of its date (default: `s.at` to the minute).
  */
-export function situationBlock(s: Situation, zone: string, seen: ReadonlySet<string>, given: ReadonlySet<string> = new Set())
-  : { block: string; ids: string[] } {
+export function situationBlock(s: Situation, zone: string, seen: ReadonlySet<string>, given: ReadonlySet<string> = new Set(),
+  asOf?: string): { block: string; ids: string[] } {
   const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' });
   const ids: string[] = [];
   const state = s.entries.flatMap((e) => {
@@ -254,7 +254,7 @@ export function situationBlock(s: Situation, zone: string, seen: ReadonlySet<str
   });
   if (!state.length && !talks.length) return { block: '', ids: [] };
   const behind = s.coverage.filter((c) => c.gap && (c.checked !== null || s.exchanges.some((x) => x.source === c.source)));
-  return { ids, block: [`<situation as_of="${clock.format(s.at)}" zone="${zone}">`,
+  return { ids, block: [`<situation as_of="${asOf ?? clock.format(s.at)}" zone="${zone}">`,
     'Where this stands in the dated record. An original outranks any summary of it; silence settles nothing.',
     ...state, ...talks,
     ...(behind.length ? [`Sources that stop earlier: ${behind.map((c) => `${c.source} (${c.through ? clock.format(c.through) : 'never'})`).join(', ')}.`] : []),
@@ -303,7 +303,7 @@ export async function peopleInText(sql: Db, i: { agentId: string; domain: string
 }
 
 /** A message as a line of the `<latest>` block: its id first, its place and author, the whole text, its files. */
-function latestLine(m: FoundMessage, clock: Intl.DateTimeFormat): string {
+export function latestLine(m: FoundMessage, clock: Intl.DateTimeFormat): string {
   const where = [m.source, m.conversation.title ?? m.conversation.type ?? '', m.thread_size > 1 ? `thread of ${m.thread_size}` : '']
     .filter(Boolean).join(' · ');
   const who = m.profile ? `${m.author ?? 'unknown'} (${m.profile})` : m.author ?? 'unknown';

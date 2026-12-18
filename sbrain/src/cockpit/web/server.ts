@@ -2,8 +2,9 @@
 // phone over Tailscale (`tailscale serve` in front of SBRAIN_WEB_HOST:PORT, default 127.0.0.1:8792). No framework,
 // no dependency, no client-side rendering:
 //
-//   /quick            Ask (D-428, cockpit/web/quick.ts): a question typed, pasted or dictated, or one tap on a latest
-//                     message, answered at once by the warm session in serve; Copy, Send, a follow-up, Go deeper
+//   /quick            Ask (D-428, D-438, cockpit/web/quick.ts): a project chip and a model, a question typed, pasted or
+//                     dictated, or one tap on a latest message, answered by the project's warm session in serve (every
+//                     tool, its worktree, its context); its steps in plain words, Copy, Send, a follow-up, Go deeper
 //   /                 Inbox: the review cards (send mode review, D-353: Send, Edit, Redo, Drop on each draft of a
 //                     message to a person), held and waiting notifications with when they arrive, recent actions
 //   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
@@ -40,8 +41,8 @@ import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemP
 import { esc, form, links, md, page, plain, when, type ShellStatus } from './html.js';
 import { pushEndpoint } from './push.js';
 import { isKnowledgePath, KNOWLEDGE_NOTICES, knowledgeRoute, liveChat, splitChrome, type KnowledgeAskPort } from './knowledge/index.js';
-import { answerNow, formAsk, goDeeper, QUICK_MANIFEST, QUICK_NOTICES, quickBody, sendAnswer, streamAsk, type AnswerView,
-  type QuickWeb } from './quick.js';
+import { answerNow, formAsk, goDeeper, pageTiming, QUICK_MANIFEST, QUICK_NOTICES, quickBody, sendAnswer, streamAsk, warmFor,
+  type AnswerView, type QuickWeb } from './quick.js';
 import { backTo, liveStream, threadVersion, turnState } from './thread.js';
 
 export interface WebDeps {
@@ -363,7 +364,7 @@ export function createWebServer(deps: WebDeps): Server {
 
   const quickDeps = () => ({ sql: deps.sql, gate: deps.gate, now: deps.now, quick: deps.quick ?? null, ...(log ? { log } : {}) });
 
-  /** The script's JSON posts (X-CSRF, like push): the streamed ask and Send. */
+  /** The script's JSON posts (X-CSRF, like push): the streamed ask, the warm-up, the page's timing and Send. */
   async function quickJson(req: IncomingMessage, res: ServerResponse, path: string, device: Device): Promise<void> {
     const header = req.headers['x-csrf'];
     if (!csrfOk(device, typeof header === 'string' ? header : null)) throw new HttpError(403, 'bad form token');
@@ -374,6 +375,8 @@ export function createWebServer(deps: WebDeps): Server {
       throw new HttpError(400, 'bad json');
     }
     if (path === '/quick/ask') return streamAsk(quickDeps(), res, SECURITY_HEADERS, body);
+    if (path === '/quick/warm') return send(res, 200, JSON.stringify(await warmFor(quickDeps(), body)), 'application/json; charset=utf-8');
+    if (path === '/quick/timing') return send(res, 200, JSON.stringify(await pageTiming(quickDeps(), body)), 'application/json; charset=utf-8');
     if (path === '/quick/send') {
       const id = (body as { answer_id?: unknown } | null)?.answer_id;
       const r = await sendAnswer(quickDeps(), typeof id === 'string' ? id : '');
@@ -387,7 +390,7 @@ export function createWebServer(deps: WebDeps): Server {
     const f = await frame();
     const q = url?.searchParams;
     const body = await quickBody(quickDeps(), { csrf: device.csrf, tz: f.tz, halted: f.status.halted, q: q?.get('q') ?? '',
-      project: q?.get('p') ?? null, go: q?.get('go') === '1', offset: Number(q?.get('offset') ?? 0) || 0, answer });
+      project: q?.get('p') ?? null, model: q?.get('m') ?? null, go: q?.get('go') === '1', offset: Number(q?.get('offset') ?? 0) || 0, answer });
     return html(res, 200, page('Ask', body, { csrf: device.csrf, nav: 'quick', notice, status: f.status,
       manifest: { href: '/quick.webmanifest', title: 'Ask' } }));
   }

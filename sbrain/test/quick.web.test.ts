@@ -11,13 +11,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createPairingCode } from '../src/cockpit/web/auth.js';
-import { QUICK_MANIFEST, type LaneState, type QuickWeb } from '../src/cockpit/web/quick.js';
+import { answeredBy, QUICK_JS, QUICK_MANIFEST, type LaneState, type QuickWeb } from '../src/cockpit/web/quick.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
 import { sha256 } from '../src/core/hash.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import type { LanePicker } from '../src/llmproxy/picker.js';
-import { createQuickPool, DEFAULT_QUESTION, type QuickAnswer, type QuickAsk, type QuickPool, type WarmSpawn } from '../src/orch/quick.js';
+import { addProject } from '../src/orch/projects.js';
+import { createQuickPool, DEFAULT_QUESTION, type QuickAnswer, type QuickAsk, type QuickKey, type QuickPool, type WarmSpawn } from '../src/orch/quick.js';
 import { cockpitConversations } from '../src/serve.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -50,13 +51,16 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
 
   /** The pool the server holds: each test sets what it answers; `calls` records every ask. */
   let calls: QuickAsk[] = [];
-  let impl: (q: QuickAsk, onDelta: (s: string) => void) => Promise<QuickAnswer>;
+  let impl: (q: QuickAsk, onDelta: (s: string) => void, onStep?: (s: { text: string }) => void) => Promise<QuickAnswer>;
   let lane: LaneState = { open: true };
-  const pool: QuickPool = { ask: (q, d) => { calls.push(q); return impl(q, d); }, start: async () => {}, close: async () => {} };
+  let prepared: Partial<QuickKey>[] = [];
+  const pool: QuickPool = { ask: (q, d, s) => { calls.push(q); return impl(q, d, s); }, start: async () => {}, close: async () => {},
+    prepare: async (k) => { prepared.push(k); }, last: async () => ({ project: null, model: 'opus' }) };
   const quick: QuickWeb = { pool, exclude: ['telegram:555'], lane: async () => lane };
   const streams = (q: QuickAsk, onDelta: (s: string) => void): Promise<QuickAnswer> => {
     for (const w of ['Yes, ', 'it shipped ', '<b>today</b>.']) onDelta(w);
-    return Promise.resolve({ ok: true, answerId: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', canSend: q.eventId !== undefined });
+    return Promise.resolve({ ok: true, answerId: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', canSend: q.eventId !== undefined,
+      project: q.project ?? null, model: q.model ?? 'opus' });
   };
 
   function call(method: string, path: string, o: { cookie?: string; form?: Record<string, string>; json?: unknown;
@@ -113,6 +117,8 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
       ('telegram-perso', 'telegram_user', 'me', 'work', ARRAY['in', 'out'], 'active', 'owner')`;
     const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('person', 'Sam <i>R</i>') RETURNING id::text`;
     sam = p?.id ?? '';
+    await addProject(db.sql, { name: 'parser-demo', repo: 'example-org/parser-demo', domain: 'work', defaultBranch: 'main',
+      url: 'https://github.com/example-org/parser-demo', template: { file: 'pl-template.md', sha: '0'.repeat(64) } });
     port = await listen(createWebServer({ sql: db.sql, gate, now: () => new Date(), haltSentinel: sentinel, killAll: () => 0, quick }));
     alonePort = await listen(createWebServer({ sql: db.sql, gate, now: () => new Date(), haltSentinel: sentinel, killAll: () => 0 }));
     const { code } = await createPairingCode(db.sql, new Date());
@@ -154,12 +160,89 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
     expect(got.map((e) => e.event)).toEqual(['delta', 'delta', 'delta', 'done']);
     expect(got.slice(0, 3).map((e) => e.data['t'])).toEqual(['Yes, ', 'it shipped ', '<b>today</b>.']);
     expect(got[3]?.data).toMatchObject({ answer_id: ANSWER_ID, text: 'Yes, it shipped <b>today</b>.', can_send: true });
+    // Who answered, shown with it; the page's follow-up goes to the chip and model selected when it is asked.
+    expect(got[3]?.data).toMatchObject({ by: 'Opus 5.5 · parser-demo', project: 'parser-demo' });
+    expect(answeredBy({ project: null, model: 'fable' })).toBe('Fable 5.2 · Everything');
+    expect(QUICK_JS).toContain("project: chip(), model: model() }, who.textContent");
+    expect(QUICK_JS).toContain("by.textContent = d.by ? 'Answered by ' + d.by : ''");
     expect(typeof got[3]?.data['first_ms']).toBe('number');
-    expect(calls).toEqual([{ eventId: ev, project: 'parser-demo' }]);
+    expect(calls).toEqual([{ eventId: ev, project: 'parser-demo', model: 'opus' }]);
     // A typed question, the chip "everything", and a follow-up on an answer.
     await ask({ q: '  Is the deploy frozen?  ', project: '' });
     await ask({ follow_up: ANSWER_ID, q: 'shorter', project: 'Not a chip!' });
-    expect(calls.slice(1)).toEqual([{ text: 'Is the deploy frozen?', project: null }, { followUpOf: ANSWER_ID, text: 'shorter', project: null }]);
+    expect(calls.slice(1)).toEqual([{ text: 'Is the deploy frozen?', project: null, model: 'opus' },
+      { followUpOf: ANSWER_ID, text: 'shorter', project: null, model: 'opus' }]);
+    // The model chosen, the tap's own id; an unknown model is Opus, never another one.
+    const tap = '0193e7a0-0000-7000-8000-0000000000ab';
+    await ask({ q: 'Which model?', model: 'fable', ask_id: tap });
+    await ask({ q: 'And this one?', model: 'claude-haiku' });
+    expect(calls.slice(3)).toEqual([{ text: 'Which model?', project: null, model: 'fable', askId: tap },
+      { text: 'And this one?', project: null, model: 'opus' }]);
+  });
+
+  it('streams the tool steps in plain words between the deltas, and the page timing reaches the run', async () => {
+    impl = async (_q, onDelta, onStep) => {
+      onDelta('The fix merged; checking the deploy.');
+      onStep?.({ text: 'Reading deploy/README.md' });
+      onStep?.({ text: 'Searching the memory: deploy <b>' });
+      onDelta('It is deployed.');
+      return { ok: true, answerId: ANSWER_ID, text: 'It is deployed.', canSend: false, project: null, model: 'opus' as const };
+    };
+    const got = events((await ask({ q: 'Is it deployed?' })).body);
+    expect(got.map((e) => e.event)).toEqual(['delta', 'step', 'step', 'delta', 'done']);
+    expect(got[1]?.data).toEqual({ t: 'Reading deploy/README.md' });
+    expect(got[2]?.data).toEqual({ t: 'Searching the memory: deploy <b>' }); // JSON: the script writes it with textContent
+    // The no-script ask renders the steps, escaped.
+    const page = await call('POST', '/quick', { form: { _csrf: csrf, q: 'Is it deployed?' } });
+    expect(page.body).toContain('<li>Searching the memory: deploy &lt;b&gt;</li>');
+    // The page's timing: an unknown answer changes nothing; a quick run gets ms.page.
+    const timing = (json: unknown) => call('POST', '/quick/timing', { json, headers: { 'X-CSRF': csrf } });
+    expect(JSON.parse((await timing({ answer_id: ANSWER_ID, tap_first_ms: 1800, tap_done_ms: 4200 })).body)).toEqual({ ok: false });
+    expect(JSON.parse((await timing({ answer_id: 'nope' })).body)).toEqual({ ok: false });
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    const [run] = await db.sql<{ id: string }[]>`
+      INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status,
+                        output, started_at)
+      VALUES (${s.id}, 'main', 'step', 'quick', uuidv7(), ${s.treeId}, ${'0'.repeat(64)}, ${db.sql.json({ ms: { total: 4100 } })}, 'ok',
+              ${db.sql.json({ text: 'x' })}, now())
+      RETURNING id::text`;
+    expect(JSON.parse((await timing({ answer_id: run?.id, tap_first_ms: 1834.6, tap_done_ms: 4210 })).body)).toEqual({ ok: true });
+    const [m] = await db.sql<{ ms: unknown }[]>`SELECT context_manifest->'ms' AS ms FROM runs WHERE id = ${run?.id ?? ''}`;
+    expect(m?.ms).toEqual({ total: 4100, page: { tap_first: 1835, tap_done: 4210 } });
+    // The page shows the median of what it measured.
+    expect((await call('GET', '/quick')).body).toContain('Tap to first words: 1.8\u00a0s median, over the last 1 answer.');
+    await db.sql`DELETE FROM runs WHERE id = ${run?.id ?? ''}`;
+  });
+
+  it('warms the selected project and model only on the script\'s post, never on a GET', async () => {
+    prepared = [];
+    await call('GET', '/quick?p=parser-demo&m=fable');
+    expect(prepared).toEqual([]);
+    const warm = (json: unknown, o: { csrf?: string } = {}) => call('POST', '/quick/warm', { json, headers: { 'X-CSRF': o.csrf ?? csrf } });
+    expect(JSON.parse((await warm({ project: 'parser-demo', model: 'fable' })).body)).toEqual({ ok: true });
+    expect(JSON.parse((await warm({ project: '', model: 'sonnet' })).body)).toEqual({ ok: true });
+    expect((await warm({ project: 'parser-demo' }, { csrf: 'wrong' })).status).toBe(403);
+    expect(prepared).toEqual([{ project: 'parser-demo', model: 'fable' }, { project: null, model: 'opus' }]);
+    // Without serve, nothing to warm.
+    expect(JSON.parse((await call('POST', '/quick/warm', { port: alonePort, json: {}, headers: { 'X-CSRF': csrf } })).body)).toEqual({ ok: false });
+  });
+
+  it('the chips come first with the selected project checked, then the model, then the field', async () => {
+    const r = (await call('GET', '/quick?p=parser-demo&m=fable')).body;
+    const chips = r.indexOf('class="q-chips"');
+    const models = r.indexOf('class="q-models"');
+    const field = r.indexOf('id="q-field"');
+    expect(chips).toBeGreaterThan(-1);
+    expect(models).toBeGreaterThan(chips);
+    expect(field).toBeGreaterThan(models);
+    expect(r).toContain('<input type="radio" name="project" value="parser-demo" checked>');
+    expect(r).toContain('<input type="radio" name="model" value="fable" checked><span>Fable 5.2</span>');
+    expect(r).toContain('<input type="radio" name="model" value="opus"><span>Opus 5.5</span>');
+    expect(r).not.toMatch(/sonnet|haiku/i);
+    // Without ?p=, the last one used (the fake pool's: Everything on Opus).
+    const plain = (await call('GET', '/quick')).body;
+    expect(plain).toContain('<input type="radio" name="project" value="" checked>');
+    expect(plain).toContain('<input type="radio" name="model" value="opus" checked>');
   });
 
   it('a GET never asks: ?q= prefills the field, escaped, and ?go=1 only marks the form for the script', async () => {
@@ -259,7 +342,7 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
     const typed = await call('POST', '/quick', { form: { _csrf: csrf, q: 'Asked in person' } });
     expect(typed.body).toMatch(/<form method="post" action="\/quick\/send" class="q-send off">/); // no one to send it to
     expect(typed.body).toContain('Asked in person</textarea>');
-    expect(calls).toEqual([{ eventId: ev, project: null }, { text: 'Asked in person', project: null }]);
+    expect(calls).toEqual([{ eventId: ev, project: null, model: 'opus' }, { text: 'Asked in person', project: null, model: 'opus' }]);
   });
 
   it('a listed message is a button of the Ask form: a tap carries what was typed, also without a script', async () => {
@@ -270,7 +353,7 @@ describe.skipIf(!TEST_DB_URL)('/quick (live database)', () => {
     // The form the browser posts on that tap: the field's text, the chip and the tapped message's id.
     const tapped = await call('POST', '/quick', { form: { _csrf: csrf, q: 'say no politely, we are not ready', project: '', event_id: ev } });
     expect(tapped.status).toBe(200);
-    expect(calls).toEqual([{ eventId: ev, text: 'say no politely, we are not ready', project: null }]);
+    expect(calls).toEqual([{ eventId: ev, text: 'say no politely, we are not ready', project: null, model: 'opus' }]);
     expect(tapped.body).toContain('Reply to Sam &lt;i&gt;R&lt;/i&gt; · Slack DM');
   });
 

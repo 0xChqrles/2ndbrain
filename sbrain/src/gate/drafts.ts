@@ -115,7 +115,7 @@ const COLS = 'id::text, agent_id, activation, slot, version, conversation, threa
 
 /** The `message_draft` tool (see the header). Halt is checked by the caller (the MCP endpoint). */
 export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
-  session: { id: string; agentId: string; domain: string }, args: MessageDraftArgs)
+  session: { id: string; agentId: string; domain: string; activation?: string | null }, args: MessageDraftArgs)
   : Promise<({ ok: true } & DraftView) | { ok: false; error: string }> {
   let slotOf: { activation: string; slot: string; conversation: string; threadKey: string; replyTo: string | null;
     subject: string | null };
@@ -163,7 +163,7 @@ export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
     const newEmail = replyTo === null && parseNewEmailKey(conversation) !== null;
     if (newEmail && args.subject === undefined) return { ok: false, error: 'subject_required' };
     if (!newEmail && args.subject !== undefined) return { ok: false, error: 'subject_not_allowed' };
-    const activation = await activationOf(sql, session.id);
+    const activation = await activationOf(sql, session.id, session.activation ?? null);
     const slot = `s:${sha256(canonicalJson({ conversation, reply_to: replyTo, idem: args.idem ?? null })).toString('hex')}`;
     const [latest] = await sql.unsafe<DraftRow[]>(`SELECT ${COLS} FROM message_drafts
       WHERE agent_id = $1 AND activation = $2 AND slot = $3 ORDER BY version DESC LIMIT 1`, [session.agentId, activation, slot]);

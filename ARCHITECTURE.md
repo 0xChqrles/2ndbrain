@@ -159,7 +159,8 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 |---|---|---|
 | `postgresql@18-main` | data | |
 | `sbrain.service` | `sbrain serve --connectors`: connectors, orch, outbox, MCP endpoint, proxy, cockpit | One process, one advisory lock (D-164, D-235). As built (D-226) |
-| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303); two warm tool-less `claude -p` for the quick answers, the last question's and a spare (D-428) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303); warm `claude -p` for the quick answers, the last question's and a spare for the selected and the last used project and model, each with every tool in a worktree of its project (D-428, D-438) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| `sbrain-remote@<project>.service` | `sbrain remote <project>`: the connected project's `claude remote-control --spawn worktree`, on the owner's own login, restarted when it exits (D-439) | Outside serve; killed by a halt, never started under one |
 | Mission workspaces | one git worktree per mission, optionally one container | Isolation for concurrency only (§10.4) |
 | Sidecars (later) | Beeper Server or mautrix bridges; embedding model | Behind HTTP contracts |
 | Timers | backup 03:30, restore test + selftest weekly, heartbeat to a dead-man URL every 5 min, nightly live run | As built (M4) |
@@ -235,6 +236,25 @@ tool-less `claude -p` kept running with its stdin open, one user line per questi
 (`harness/warm.ts`, `orch/quick.ts`). Its system prompt is a preload built by code from `knowledge/` at HEAD, the same
 bytes until one of its files changes, so the prompt cache keeps it between questions. Each answer is a run of the main
 agent with trigger `quick`, on route `lead`; a warmed spare waits for the next question.
+
+*As built (D-438, amends the above):* the warm session of `/quick` has every tool. It is launched as the Lead sessions
+are (§5.2: `bypassPermissions`, the owner's settings, the gate's MCP endpoint), works in the chosen project's own
+worktree (`<worktrees>/quick/<slug>`, branch `quick/<slug>`; knowledge/ for Everything), and holds the charter, the
+voice and the project's context (§5.3, D-437), appended to Claude Code's system prompt from a file. One spare per
+(project, model) is warmed when the page opens or its chip or model changes, and again for the last one used after
+each question. Each question is a run (`running` while it answers, trigger_ref the question's id), and the session's
+running run is its activation (§5.1 effect keys): one question, one set of effects, whatever lane answers it. The
+tool-less launch stays for a pool without an MCP endpoint.
+
+*As built (D-441, amends D-438):* each process of a project works in a worktree of its own,
+`<worktrees>/quick/<slug>.q<id>` on a branch of that name off the mirror's upstream, made when it starts and removed
+when it is retired (kept with uncommitted work, its branch kept with commits; a stopped serve's are swept at the next
+start), so two processes never share a directory (D-274) and each starts on the upstream's newest commit. A question
+asked on Everything that names exactly one project with a repository (its slug, title or aliases, in the question, the
+tapped message and its conversation's title, or the question it follows up on) is answered by that project's process;
+the Everything context also lists the projects' mirrors. A forget kills every process at once, one in the middle of an
+answer included; that answer's run keeps no text, question or steps, checked again after the run is written, since the
+forget may have wiped it while it ran.
 
 ### 5.2 Agent sessions
 
@@ -362,6 +382,56 @@ rebuild comparison does), and its transaction always rolls back, so no thread, r
 *As built (issue #105, D-422):* the same turn gets a `<situation>` block: the conversations around what recall found, in
 order, and the open or settled entries about it, from `gate/state.ts` (MEMORY §8.6). It shares the turn's record of what
 was seen, so nothing is repeated.
+
+*As built (D-437):* the **project context**, for any session that starts on one project (a Claude Code session the
+owner opens from the Claude app, a quick answer about the project): `orch/context.ts` `buildProjectContext`, printed
+by `sbrain context <project> [--out <file>] [--json]`. Code only, read-only, built on each call (nothing cached, so a
+forget changes the next build); it reuses the pack's readers (`orch/pack.ts`), recall's renderers (`orch/recall.ts`) and
+`compactEvidence`. In order: `USER.md`'s Essentials and `MEMORY.md`'s `## Now`; the project's `PROJECT.md`, its other
+files outside `notes/` and its file tree; its repository read from the mirror's objects at the upstream commit (every
+Markdown file whole up to 256 KB of it, else the root's alone; every path up to 400 files, else the directories to depth
+3 with their counts and every Markdown path; the 20 latest commits); the people involved (profiles that name the
+project, that its files name, that bind a stakeholder, that wrote a message below); its open commitments; its decisions
+(the journal's decision entries, then its decision, question, risk, assumption and request claims); the 40 latest
+messages routed to it or naming it, whole; the dated view of it (`<situation>`, §8.6); its notes past the watermark plus
+today's and yesterday's, the root notes in that window that name it, and its Lead's conversations whose note is not
+committed. The same state gives the same bytes (no clock but the owner-local date). Under a halt the command prints
+nothing and exits 75. On the synthetic evaluation (`test/support/context-eval.ts`: facts spread over docs, commits,
+Slack messages, a decision, an open question and past sessions) all 15 questions have their facts in it. Delivery to
+a Claude Code session: a SessionStart hook's output is capped at 10,000 characters, a longer one replaced by a file path
+and a 2,000-character preview [R: code.claude.com/docs/en/hooks, read 2026-12-18], so the context, 60 to 100 KB on the
+owner's real projects [R: VPS mirror sizes, 2026-12-18], goes into a file the session loads rather than a hook's
+stdout: since D-439 the plug's SessionStart hook writes it to the checkout's `CLAUDE.local.md` (an external `CLAUDE.md`
+import is not loaded without an approval [R: `claude -p` probe, 2026-12-18]); the Ask page's warm session gets it in
+its appended system prompt (D-438). Two ways in, one builder: the Claude app on a connected project (D-439) and the
+cockpit's Ask page (D-438) see the same context for the same state (D-440).
+
+*As built (D-439, the Claude Code plug):* `sbrain project connect <project> [--dir <checkout>]` plugs a project into
+Claude Code without changing a file its repository tracks. Its sessions, whether from the Claude app through
+`sbrain-remote@<project>.service` (`claude remote-control --spawn worktree`) or an ordinary `claude --settings …`,
+then get three things. (1) **The context.** A SessionStart hook writes the project context into the session's
+`CLAUDE.local.md`. Claude Code 2.1.352 runs that hook before it reads the memory files, and loads a 109 KB file whole
+[R: `claude -p` probe, 2026-12-18]. An external `@import` is not loaded without an approval, and a settings file's
+`additionalDirectories` brings no `CLAUDE.md` [R: same probe]. After a resume or a compaction, the hook prints what is
+new since the session's last build: blocks it did not have, whole, and the new lines of the others. (2) **The tools.**
+A stdio bridge, `sbrain mcp`, is the user-scope MCP server `sbrain`. It opens its own gate session, forwards to the
+gate's endpoint and closes the session when Claude Code stops it (SIGINT). On every request it names the owner's turn,
+`x-sbrain-activation: <session id>:<prompt id>`, from what the UserPromptSubmit hook recorded. The effecting tools key
+on that turn (§9.1): the same call within one owner message is one effect, and a call in a later message is a new
+one. (3) **Two skills**, `sbrain-messages` and `sbrain-write`: the Writer drafts, and the owner says send. The
+supervisor restarts the server when it exits, kills its tree within the second of a halt, and starts nothing while
+halted. A forget removes the context files and restarts the server, so no session keeps forgotten text in memory, and
+does it again when the forget's note redaction is committed (D-440, MEMORY §8.8).
+
+*As built (D-441, amends D-439):* a session in a worktree of a checkout that is itself a linked worktree (the default
+checkout, a worktree of the mirror) is not given the checkout's `.claude/skills/` [R: owner trial 2026-12-18, `claude
+-p` 2.1.352 init lists], so the context file opens with the two skills' rules (`<sbrain_rules>`: draft, show the text,
+stop; send only on the owner's word in a later message). They are not installed at user scope: the config directory is
+also the Leads', whose agents act without asking (D-241). A server that exits by itself has what it left in its process
+group killed before the restart, and the halt, forget and stop kills walk such groups again until they are empty.
+`sbrain remote <project> --setup` runs under the same supervisor in the terminal's process group: a halt kills its
+tree, and it is never started again (it ends with 75 under a halt). Not covered: a session that left the server's
+process group (setsid) and outlived it [UNVERIFIED on the real `claude remote-control` process model].
 
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about

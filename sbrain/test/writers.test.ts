@@ -28,7 +28,10 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   notifications: ['orch/', 'cockpit/'],
   // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.
   jobs: 'orch/', events: ['orch/', 'cli/eval/'], event_stages: 'orch/', entities: ['orch/', 'cli/eval/'],
-  entity_aliases: 'orch/', runs: 'orch/',
+  entity_aliases: 'orch/',
+  // Step runs: orch's; forget empties the quick answers' tool steps in its own transaction (gate/forget.ts, D-441), as
+  // forget_quick_answers (migration 0052) wipes their text there.
+  runs: ['orch/', 'gate/forget.ts'],
   // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32); the
   // voice eval's `judge` step agent, in its scratch database only (cli/eval/voice.ts, D-351).
   agents: ['orch/', 'cli/eval/'],

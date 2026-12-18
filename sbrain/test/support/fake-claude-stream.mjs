@@ -3,7 +3,8 @@
 // system init, the partial `stream_event` lines (message_start, content_block_start, one content_block_delta per word,
 // …), the whole assistant message, then a `result` line with that turn's usage. stdin's end ends it.
 // FAKE_STREAM_MODE: ok | nopartial (no stream_event lines) | shed (the proxy's refused-lane answer) | halted (the
-// proxy's halt refusal, then exit 1) | die (exit 3, the lane token on stderr) | hang (never answers).
+// proxy's halt refusal, then exit 1) | die (exit 3, the lane token on stderr) | hang (never answers) | tool (a sentence and
+// a Read tool call in a first message, then the answer in a second: the `result` is the last message's text).
 // FAKE_STREAM_RECORD: a file its argv, env and cwd are written to at start. FAKE_STREAM_PIDS: a file its pid and a
 // child's (`sleep`, in its process group) are written to, for the halt test.
 
@@ -54,6 +55,19 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   const answer = `echo ${turn}: ${asked}`;
   const id = `msg_${turn}`;
+  if (mode === 'tool') {
+    const said = 'Known: little; checking the docs.';
+    const u0 = { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 };
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: said } }, parent_tool_use_id: null });
+    out({ type: 'assistant', message: { id: `${id}a`, model: MODEL, role: 'assistant', usage: u0, content: [{ type: 'text', text: said },
+      { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: `${process.cwd()}/README.md` } }] }, parent_tool_use_id: null });
+    out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] }, parent_tool_use_id: null });
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } }, parent_tool_use_id: null });
+    out({ type: 'assistant', message: { id, model: MODEL, role: 'assistant', usage: u0, content: [{ type: 'text', text: answer }] }, parent_tool_use_id: null });
+    out({ type: 'result', subtype: 'success', is_error: false, api_error_status: null, num_turns: 2, duration_ms: 50, result: answer,
+      usage: u0, modelUsage: { [MODEL]: { inputTokens: 1 } } });
+    return;
+  }
   const usage = { input_tokens: turn, cache_creation_input_tokens: 100 * turn, cache_read_input_tokens: 10 * turn, output_tokens: 3 * turn,
     output_tokens_details: { thinking_tokens: turn } };
   const ev = (event) => out({ type: 'stream_event', event, parent_tool_use_id: null, api_message_id: id });

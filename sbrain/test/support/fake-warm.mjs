@@ -1,12 +1,17 @@
-// A warm claude stand-in for the e2e review: records argv (the system prompt) and each turn to FAKE_WARM_RECORD,
+// A warm claude stand-in for the e2e review: records argv and the system prompt (`--system-prompt`, or the file of
+// `--append-system-prompt-file` for the launch with every tool, D-438) and each turn to FAKE_WARM_RECORD,
 // streams a fixed answer word by word, then the result line. A warm-up turn answers "ready".
-import { appendFileSync, writeSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const rec = process.env.FAKE_WARM_RECORD;
 const log = (o) => { if (rec) appendFileSync(rec, `${JSON.stringify(o)}\n`); };
 const out = (o) => writeSync(1, `${JSON.stringify(o)}\n`);
-log({ kind: 'start', argv: process.argv.slice(2), pid: process.pid });
+const argv = process.argv.slice(2);
+const flagValue = (f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined);
+const systemFile = flagValue('--append-system-prompt-file');
+const system = systemFile !== undefined ? readFileSync(systemFile, 'utf8') : flagValue('--system-prompt') ?? null;
+log({ kind: 'start', argv, system, pid: process.pid });
 const MODEL = 'claude-opus-5-5';
 let turn = 0;
 createInterface({ input: process.stdin }).on('line', (line) => {

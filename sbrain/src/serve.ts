@@ -439,9 +439,11 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279); /quick never
     // lists them either.
     const mutedConversations = cockpitConversations(o.telegram ?? null);
-    // The quick answers (D-428): one warm spare started now, never while halted (the pool reads the sentinel).
+    // The quick answers (D-428, D-438): one warm spare started now, never while halted (the pool reads the sentinel);
+    // every process has every tool, the gate's MCP endpoint and a worktree of its project (`<worktrees>/quick/<slug>`).
     if (o.web && o.quick) {
       quick = createQuickPool({ sql, gate, picker, spawn: o.quick.spawn, knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir),
+        mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir: join(o.dataDir, 'worktrees'),
         log, ...(o.quick.warmUp === undefined ? {} : { warmUp: o.quick.warmUp }) });
     }
     // The Knowledge conversation's model calls (/knowledge/ask, D-435): on the agy step engine, made below; counted, so stop

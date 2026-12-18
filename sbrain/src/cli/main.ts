@@ -1,7 +1,7 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
-// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `context` (a project session's context, src/cli/context.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
 // `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `google` (Google sign-ins, src/cli/google.ts),
 // `calendar` (the agenda, src/orch/calendar.ts), `location` (stays and moves, src/cli/location.ts), `source` / `route` (real sources and conversation rules,
 // src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum
@@ -92,6 +92,17 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           project connect <name> [--dir <checkout>]   plug the project into Claude Code (D-439): its sessions get the
+                            project context (a SessionStart hook writes CLAUDE.local.md), the sbrain MCP tools and two
+                            skills (what someone said; the Writer drafts, you send), without changing a tracked file
+           remote <name>    the project's Remote Control server (claude remote-control --spawn worktree), restarted when
+                            it exits, killed by a halt and not restarted under it (sbrain-remote@<name>.service)
+           mcp | hook session-start | hook prompt   what Claude Code runs in a connected project's sessions: the
+                            stdio bridge to the gate's MCP tools, the context hook and the turn hook
+           context <project> [--out <file>] [--json]   what a session on the project should know before its first
+                            question (D-437): the owner's essentials and priorities, the project's memory and repository
+                            docs, the people involved, its commitments, decisions and open questions, the latest messages
+                            about it and what recent sessions on it did; built by code, the same state gives the same bytes
            project bootstrap <name>   a conversation with pl:<name> that writes its project memory from the repo and
                             the recorded messages (system/prompts/project-bootstrap.md); serve runs it
            knowledge sync      one sync of knowledge/ with SBRAIN_KNOWLEDGE_REMOTE now (serve does it every 5 min
@@ -208,7 +219,16 @@ export const main: EntryMain = async (argv) => {
       return runAttachCommand(argv.slice(1), createLogger('attach'));
     }
     case 'project':
+      if (argv[1] === 'connect') return (await import('./plug.js')).runConnectCommand(argv.slice(2), createLogger('plug'));
       return runProjectCommand(argv.slice(1));
+    case 'mcp':
+      return (await import('./plug.js')).runMcpCommand(argv.slice(1), createLogger('mcp'));
+    case 'hook':
+      return (await import('./plug.js')).runHookCommand(argv.slice(1), createLogger('hook'));
+    case 'remote':
+      return (await import('./plug.js')).runRemoteCommand(argv.slice(1), createLogger('remote'));
+    case 'context':
+      return runContextCommand(argv.slice(1));
     case 'source':
     case 'route':
       return runSourceCommand(command, argv.slice(1));
@@ -484,6 +504,27 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
       mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg), knowledgeDir: cfg.knowledgeDir,
       gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() } });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runContextCommand(argv: readonly string[]): Promise<number> {
+  const { runContext, CONTEXT_USAGE } = await import('./context.js');
+  if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help') {
+    process.stdout.write(`${CONTEXT_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { loadOwnerSettings } = await import('../orch/support.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    const { timeZone } = await loadOwnerSettings(sql, { gate: { registry: undefined as never, timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'UTC' } });
+    return await runContext(argv, sql, { out: (t) => process.stdout.write(t), err: (l) => process.stderr.write(`${l}\n`),
+      knowledgeDir: cfg.knowledgeDir, mirrorsDir: cfg.mirrorsDir, timeZone, now: () => new Date(), haltSentinel: haltSentinelPath() });
   } finally {
     await sql.end();
   }

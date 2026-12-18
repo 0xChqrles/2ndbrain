@@ -13,7 +13,8 @@
 //                the commit queue (D-347), in the same transaction, the owner's flags and corrections from the web
 //                cockpit (knowledge_feedback, issue #103) lose the texts that show a fragment or name a forgotten id, the
 //                quick answers (runs trigger `quick`, D-428; 0052 forget_quick_answers) lose their text and question when
-//                they answer a forgotten message or show a fragment, and the audit row is appended
+//                they answer a forgotten message or show a fragment, and their tool steps (D-438: "Searching the code
+//                for …") with them or when the steps show a fragment, and the audit row is appended
 //   lastForget   the newest forget's audit seq: serve's processes that keep answers in memory (the quick pool's warm
 //                conversation, the Knowledge conversation) drop them when it moves, since a forget runs in the CLI's process
 //
@@ -255,6 +256,14 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       // reach them; an answer to a forgotten message, or one whose text or question shows a fragment, loses both
       // (migration 0052).
       const [qa] = await tx<{ n: number }[]>`SELECT forget_quick_answers(${sc.s.events}::text[], ${fragments}::text[]) AS n`;
+      // Their tool steps (D-438) say what was looked for: gone with a wiped answer, or when they show a fragment.
+      await tx`
+        UPDATE runs r SET context_manifest = jsonb_set(r.context_manifest, '{steps}', '[]'::jsonb)
+        WHERE r.trigger_kind = 'quick' AND jsonb_typeof(r.context_manifest->'steps') = 'array'
+          AND r.context_manifest->'steps' <> '[]'::jsonb
+          AND (r.context_manifest->>'event_id' = ANY(${sc.s.events}::text[])
+               OR r.context_manifest->>'question' = forgotten_text()
+               OR forget_shows(r.context_manifest->>'steps', ${fragments}::text[]))`;
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
       const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, feedback: feedback.length,
         quick_answers: qa?.n ?? 0 };

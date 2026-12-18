@@ -29,6 +29,31 @@ meanwhile: the Google sign-ins of step 5, a Codex sign-in (the monthly retrospec
 now waits rather than fails, D-431), an off-box backup target, the `time_zone` setting, and the live checks of steps 2,
 4, 4b and 5 below, which the smoke tests of the two workflows partly cover.
 
+### Project chat (2026-12-18, D-437 to D-441, no migration, branch `project-chat`, not deployed)
+
+The owner's goal: "I want to be able to ask a question and all the things I have in head are already in the context."
+Two ways in, sharing one context builder and one gate (D-440):
+- **The project context** (D-437): `sbrain context <project>`, built by code from the memory, the repository's docs,
+  the people, commitments, decisions, the latest messages and recent sessions.
+- **The Ask page** (D-438): pick a project chip and a model (Opus 5.5 or Fable 5.2), ask. A warm Claude Code session
+  with every tool runs in a worktree of that project and holds its context. Measured through the page on a local login
+  and a synthetic project: first words 1.3 to 3.5 s, a whole answer 1.8 to 4.9 s.
+- **The Claude app** (D-439): `sbrain project connect <project>` and `sbrain-remote@<project>.service`. Sessions started
+  from the app get the context, the memory and message tools and two skills. Effects are counted once per owner
+  message. A halt kills the server within a second; a forget restarts it, and does again once the redaction is
+  committed (D-440).
+- **After the owner's trial and a review** (D-441): sessions in the app's worktrees get the draft-then-stop rule from
+  the context file (they get no skills there); Everything hands a question naming one project to that project's
+  session, and every answer says which model and project gave it; a follow-up goes to what is selected; a forget stops
+  an answer in progress and keeps nothing of it; each quick process has its own worktree; a server's leftovers and a
+  `--setup` run are killed by a halt.
+
+Tested on synthetic data, with stand-ins, and with the real `claude` binary in print mode only. Waiting on the owner:
+- **On the VPS:** the Ask page's launch with every tool, through the proxy and the service user's settings.
+- **One Remote Control session from the app:** `sudo sbrain lead login`, `sudo sbrain project connect <name>`,
+  `sudo sbrain remote <name> --setup` (answer y twice), `sudo systemctl enable --now sbrain-remote@<name>`, then a
+  question from the app (deploy/README.md "Projects in the Claude app").
+
 ### Usable MVP (2026-12-17, D-427 to D-435, migrations 0051 (indexes only) and 0052 (one function), branch `usable-mvp`, not deployed)
 
 The measure is the owner's two workflows (ROADMAP §16): point a project's Lead at a Slack message and have it find the

@@ -188,6 +188,8 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
       blobs++;
     }
   }
+  // The project contexts Claude Code sessions load (D-439): rebuilt without it at their next start.
+  const contexts = opts.dataDir ? await import('../harness/plug.js').then((m) => m.removePlugContexts(opts.dataDir ?? '')) : 0;
   const c = r.counts;
   io.out(`forgotten (action ${r.actionId}): ${c.events} event(s), ${c.raw} raw row(s), ${blobs} file(s); `
     + `${c.claims_retracted} claim(s) retracted, ${c.claim_versions_wiped} version(s) wiped, ${c.commitments} commitment(s); `
@@ -195,6 +197,7 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
     + `${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s), ${c.quick_answers} quick answer(s); `
     + `${c.drafts} draft(s); `
     + `${c.notes} note(s) redacted${c.notes > 0 ? ' (committed by serve\'s commit queue)' : ''}.`);
+  if (contexts > 0) io.out(`${contexts} Claude Code project context file(s) removed: rebuilt at the next session start.`);
   if (c.telegram_residue > 0) {
     io.out(`${c.telegram_residue} delivered Telegram message(s) showed this content and were not deleted: delete them in the chat.`);
   }

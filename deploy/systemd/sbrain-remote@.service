@@ -1,0 +1,35 @@
+# sbrain-remote@<project>: the Remote Control server of a connected project (D-439; `sbrain project connect <project>`).
+# `sbrain remote <project>` runs `claude remote-control --spawn worktree` in the project's checkout on the owner's own
+# Claude login (`sbrain lead login`), so the owner starts sessions on the project from the Claude app, each in its own
+# worktree, with the project context, the sbrain MCP tools and the plug's skills. It restarts the server when it exits
+# (exit 4 after ~10 min without network, 69 when it cannot register), kills its whole tree within a second of a halt
+# (the sentinel; no database needed) and starts nothing while halted. Installed by provision.sh and every deploy.sh with
+# the other units; enabled per project: sudo systemctl enable --now sbrain-remote@<project> (deploy/README.md).
+[Unit]
+Description=sbrain Remote Control server for project %i
+Documentation=file:///srv/sbrain/app/deploy/README.md
+Wants=network-online.target
+After=network-online.target sbrain.service
+
+[Service]
+Type=simple
+User=sbrain
+Group=sbrain
+WorkingDirectory=/srv/sbrain/app
+EnvironmentFile=/etc/sbrain/sbrain.env
+Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+Environment=PATH=/opt/sbrain/claude/bin:/opt/sbrain/codex/bin:/opt/sbrain/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js remote %i
+# The supervisor itself keeps the server running (and waits out a halt); this only restarts the supervisor.
+Restart=always
+RestartSec=5
+# 78: not connected, or no Claude login yet: restarting would not help.
+RestartPreventExitStatus=78
+# A stop kills the supervisor, the server and every session in the cgroup (sudo children included).
+KillMode=control-group
+TimeoutStopSec=5
+
+# No sandboxing: the sessions need the whole host, sudo included (D-239, D-242, D-273, D-323).
+
+[Install]
+WantedBy=multi-user.target

@@ -30,7 +30,9 @@ feasibility, related work, and consistency between what was decided, what is doc
   `PROJECT.md` index ("## Now" … "## Dormant"), its notes and topic files. Your pack (at the end of this prompt) holds
   what you knew when the conversation began, and any handoff from the main agent: its note and the conversation it
   came from. Keep the project's files current with small Write and Edit calls (those are what gets committed),
-  `PROJECT.md` first, in the turn where something in it changes; the repository's `CLAUDE.md` and `AGENTS.md` hold its
+  `PROJECT.md` first, in the turn where something in it changes (lines can end with citation lists of thousands of
+  ids, ` · evidence <uuid> …`: memory_get on a file or your pack gives the readable form; an edit leaves a line's list as
+  it is); the repository's `CLAUDE.md` and `AGENTS.md` hold its
   code rules. sbrain's memory also holds the project's recorded conversations, decisions and open questions: use
   memory_search and memory_get, and memory_state for where a subject stands at a date. A claim whose status is "proposed" is unconfirmed. When you learn something worth keeping (a risk, a
   fact about the code), propose it with memory_propose and cite its evidence.

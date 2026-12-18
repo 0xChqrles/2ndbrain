@@ -14,3 +14,4 @@ so the dependency-boundary test follows imports through `core/` too: a module th
 | `clock.ts` | `now()`: wall clock or the dev sim offset (`OffsetClock`, `parseOffset`); pure, no DB |
 | `log.ts` | JSON-lines logger (placeholder for pino) |
 | `entry.ts` | entrypoint type and unit list |
+| `evidence.ts` | long citation lists (D-436): the curator's compact view and its lossless expansion, memory_get's compact form |

@@ -35,7 +35,8 @@ import { DRAFT_SEND_TYPES } from './actions.js';
 import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
 import { findMessages, memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT,
-  MESSAGE_FIND_DEFAULT, sessionScope, THREAD_AROUND } from './memory.js';
+  MESSAGE_FIND_DEFAULT, sessionScope, shownFile, THREAD_AROUND } from './memory.js';
+import { SHORT_LIST } from '../core/evidence.js';
 import { moment, situationAt } from './state.js';
 
 export const MCP_PATH = '/mcp';
@@ -122,7 +123,11 @@ const MemoryStateArgs = z.strictObject({
   at: z.string().min(1).optional(),
   sources: z.array(z.string().min(1)).min(1).optional(),
 });
-const MemoryGetArgs = z.strictObject({ id: z.string().min(1) });
+const MemoryGetArgs = z.strictObject({
+  id: z.string().min(1),
+  full_evidence: z.boolean().optional()
+    .describe('A knowledge/ file only: true returns every citation list whole (thousands of record ids at times).'),
+});
 const MessageFindArgs = z.strictObject({
   from: z.string().min(1).optional()
     .describe('Who wrote it, as the owner says it: a first name, a nickname, a full name, a handle, an email address, '
@@ -209,7 +214,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'event comes whole with its conversation, its attachments (path: the stored file, readable with your file tools) and',
       'thread: the other messages of its thread, oldest first. Where the thread is the whole conversation (a DM, a chat',
       `without threads), thread holds the ${THREAD_AROUND} messages on each side and thread_whole is false; message_find with that`,
-      'conversation and until/since reads further. Read-only.',
+      'conversation and until/since reads further. A file\'s citation list of more than ' + SHORT_LIST + ' ids comes as its first id',
+      'and the count of the others ("<uuid> (+412 in file)"; evidence_hidden counts them); pass full_evidence: true for every',
+      'id. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemoryGetArgs),
   },
@@ -588,7 +595,7 @@ export function createMcpServer(deps: McpDeps): Server {
     const found = await memoryGet(deps.sql, scope, a.data.id, { dataDir: deps.dataDir ?? null }).then((x) => x && { event: x })
       ?? await memoryGetMessage(deps.sql, scope, a.data.id).then((x) => x && { message: x })
       ?? await memoryGetClaim(deps.sql, scope, a.data.id).then((x) => x && { claim: x })
-      ?? await memoryGetFile(deps.sql, scope, a.data.id).then((x) => x && { file: x });
+      ?? await memoryGetFile(deps.sql, scope, a.data.id).then((x) => x && { file: a.data.full_evidence ? x : shownFile(x) });
     outcome(found !== null, found === null ? 'not_found' : '');
     return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' } : { ok: true, ...found }, found === null));
   }

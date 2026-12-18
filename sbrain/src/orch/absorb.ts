@@ -65,7 +65,7 @@ import { archiveParts, endInstruction, endMarker, splitText } from './archive-in
 import { memoryLanguage } from './memory-language.js';
 import { Observation, stageObservations } from './synthesis.js';
 import { outputJsonSchema } from '../runner/engine.js';
-import { CURATOR_AGENT, CURATOR_PICK, commitWorktree, dropWorktree, mergeWorktree, revParse } from './curator.js';
+import { CURATOR_AGENT, CURATOR_PICK, commitWorktree, compactWorktree, dropWorktree, mergeWorktree, revParse } from './curator.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { gitOrThrow, readBlobs, reindex } from './knowledge.js';
@@ -593,6 +593,8 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort | undefined, w: Where
       await dropWorktree(w.dir, w.wt, w.branch);
       mkdirSync(dirname(w.wt), { recursive: true });
       await gitOrThrow(w.dir, ['worktree', 'add', '-q', '-f', '-B', w.branch, w.wt, base], 'worktree add');
+      // Long citation lists as short references for reading (D-436); this worktree is dropped after, never committed.
+      await compactWorktree(w.wt, base);
       const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'absorb', sessionToken: auth.sessionToken, cwd: w.wt, prompt, directives: [],
         outputSchema: ABSORB_SCHEMA, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
         ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),

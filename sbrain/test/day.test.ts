@@ -63,6 +63,22 @@ it('uses local calendar boundaries on both clock changes', () => {
   }
 });
 
+it('files a night whose report gives one id, a sentence or nothing where the list of contradicting ids goes', () => {
+  const id = randomUUID();
+  const other = randomUUID();
+  const data = { day, hash: 'test', rows: [{ id, at: new Date(), text: 'lunch', source: 'sim', author: 'me',
+    conversation: 'lunch', thread: null }] };
+  const state = (against: unknown) => [...result(id), { kind: 'observation', text: 'The parcel is late.', through: null, evidence: [id],
+    state: { nature: 'report', subject: 'parcel', against } }];
+  expect(renderJournal(data, state(other))).toContain(`"against":["${other}"]`);
+  expect(renderJournal(data, state([other, 'the courier said otherwise']))).toContain(`"against":["${other}"]`);
+  for (const v of ['the courier said otherwise', null, undefined, 3]) {
+    const doc = renderJournal(data, state(v));
+    expect(doc).toContain('"subject":"parcel"');
+    expect(doc).not.toContain('against');
+  }
+});
+
 it('carries forward an open situation and retires it on later evidence, without deleting the original', () => {
   const id = randomUUID();
   const data = { day, hash: 'test', rows: [{ id, at: new Date(), text: 'lunch', source: 'sim', author: 'me',

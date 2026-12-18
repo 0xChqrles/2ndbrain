@@ -42,6 +42,9 @@ from a pile of notes. The owner never reads this conversation.
   direct evidence. Include useful alternate names for search. Names alone are insufficient. Omit empty profiles, one-off contacts and bots.
 - `STYLE.md`: from the owner's own messages of the day (in your first message), note how the owner writes, per person
   and per channel. Describe the voice; never paste private content you do not need.
+- In your worktree a long citation list reads as its first id and a reference, `· evidence <uuid> (+412 #k7f3a9c01)`:
+  the reference stands for the whole list, which orch puts back when it commits (D-436). Keep it with the statement it
+  supports: move, copy or merge it with that line, add new ids after it, and never alter or invent one.
 - Never edit `SOUL.md` (the owner's) or anything under `.sbrain/` (sbrain's): orch puts them back. Do not edit the notes
   themselves. Do not commit: orch commits your edits and merges them.
 - Ground every edit in a note or a file. Say "[unverified]" next to anything you infer.

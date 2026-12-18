@@ -250,6 +250,11 @@ export interface AgentRunInput {
   cwd: string | null;
   /** What the session is given: the digest, the brief, or the report, rendered by orch as data. */
   prompt: string;
+  /**
+   * The engine session to continue (the `engineSessionId` an earlier run() returned, in the same `cwd`, on the same lane
+   * or codex account): the curator's follow-up turn on the reports it wrote (D-442). Absent: a fresh session.
+   */
+  resume?: string;
   /** L0: the owner's confirmed directives: the prompt's live tail (harness/prompt.ts liveTail, D-338). */
   directives: string[];
   /**

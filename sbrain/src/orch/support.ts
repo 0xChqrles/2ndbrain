@@ -15,6 +15,7 @@ import type { LaneRef } from '../runner/models.js';
 import { dayBounds, shiftDay } from './day.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError } from './jobs.js';
+import { failureReason } from './reports.js';
 import type { AgentRunPort, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
   ThreadMessage, WriterStep } from './ports.js';
 
@@ -321,7 +322,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
     // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
     // effects (an owner turn with full tools) is not run again after the resume (D-284 (3)).
     const halted = await isHalted(sql, deps.gate);
-    const name = halted ? HALTED_RUN : err instanceof Error ? err.name : 'Error';
+    const name = halted ? HALTED_RUN : failureReason(err); // a report's problems in full, never memory text (D-442)
     const e = ended();
     await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
                 tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;

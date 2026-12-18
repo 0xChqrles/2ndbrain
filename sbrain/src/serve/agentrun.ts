@@ -7,7 +7,8 @@
 //     for the run, D-273, D-274), or the agent's own directory (core/agents.ts agentWorkdir); orch takes the last two
 //     with prepare() before the run's row exists, so a failure there is retried (D-282);
 //   • the job's lease-lost signal kills the session (another attempt may own the activation now);
-//   • a fresh engine session under a new id (returned, so a later step can resume it);
+//   • a fresh engine session under a new id (returned, so a later step can resume it), or the one `resume` names (the
+//     curator's follow-up turn on its reports, D-442);
 //   • a mission's workspace: a worktree of the brief's repository's local base on `mission/<id>` (harness/repo.ts
 //     missionWorkspace, ensureWorktree), else a scratch directory `<data>/missions/<id>`. Never deleted here;
 //   • a mission pinned to a codex account (D-305): the codex driver (harness/codex/driver.ts) in that account's
@@ -93,7 +94,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       const sink = i.onEvent;
       const onEvent = sink === undefined ? undefined
         : (e: DriverEvent): void => { if (e.kind !== 'text' && e.kind !== 'delta') sink(e); };
-      const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
+      const t = await runOneTurn(driver, { start: i.resume ? { kind: 'resume', id: i.resume } : { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
         ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}), ...(packFile !== undefined ? { systemAppendFile: packFile } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,

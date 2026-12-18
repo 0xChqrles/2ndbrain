@@ -280,9 +280,18 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   and conversations with sbrain. Historical imports have their own pass. Each changed day gets a temporary
   JSON Lines file in the curator worktree. The curator reconciles plans with outcomes across sources, checks
   patterns against prior days, and files durable learning in the appropriate standing files. It writes one JSON
-  report per day. Code validates dates and evidence ids, renders Markdown and removes the working files before
-  committing. An invalid report fails the run before publication. A fingerprint of the day's input in the journal
-  skips unchanged work. The journal and permanent edits share the curator's merge, search index and Git export.
+  report per day. Code reads every report without throwing and lists all its problems, per day and entry, in plain
+  words (a missing or unparseable file, no summary, an entry that cannot be read, evidence outside the day's input, an
+  end before the day, `open` on a non-situation). They go back to the same session, resumed, as a follow-up turn to
+  correct only those reports, as long as a turn lowers their count (D-442). Code then settles what is left per entry:
+  an unreadable entry is left out, evidence outside the day's input is dropped (an entry left with none is left out),
+  `closes` and `against` keep their ids (they may name earlier days), `open` on a non-situation files it as a
+  situation, an end before the day or not a date is the archive, an unreadable state is left out of its entry. Each is
+  listed under "To check" with the day. A day still without a readable report or a summary is not filed: the root's
+  watermark names it (`unfiled`) and the next night takes it again, while the other days are filed. Code renders
+  Markdown and removes the working files before committing; nothing that failed validation is committed. The
+  retrospective's findings and the relationships report get the same repair turn and per-entry settlement. A fingerprint
+  of the day's input in the journal skips unchanged work. The journal and permanent edits share the curator's merge, search index and Git export.
   *First sleep (D-433):* before the first journal page exists, sleep starts from the earlier of the scheduled night's
   eve and the owner-local date of the root watermark's commit, so a first job that dead-lettered, or nights that never
   ran, lose no day. `sbrain absorb sleep` asks for the root's sleep now: it moves a postponed root job to now, says when

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
 import { profileAliases, profileIds } from '../harness/knowledge.js';
+import { idsOf, ReportError, zodIssues, type ReportProblem } from './reports.js';
 
 export const pairKind = z.enum(['observed', 'reported', 'inferred']);
 const profile = z.string().regex(/^people\/[^/\n]+\.md$/);
@@ -60,9 +61,9 @@ export function storePairs(wt: string, additions: PairFact[], dates: Map<string,
   const files = new Map<string, { pair: Pair; lines: Map<string, Set<string>> }>();
   function add(raw: Pair, line: string, refs: string[]) {
     const [a, b] = raw.map((p) => redirects.get(p) ?? p).sort();
-    if (!a || !b || !profiles.has(a) || !profiles.has(b)) throw new Error('unknown relationship endpoint');
+    if (!a || !b || !profiles.has(a) || !profiles.has(b)) throw new ReportError('unknown relationship endpoint');
     if (a === b) {
-      if (raw[0] === raw[1]) throw new Error('self relationship');
+      if (raw[0] === raw[1]) throw new ReportError('self relationship');
       return;
     }
     const pair: Pair = [a, b];
@@ -76,18 +77,18 @@ export function storePairs(wt: string, additions: PairFact[], dates: Map<string,
   for (const path of existing) {
     const [a, b, , ...lines] = readFileSync(join(wt, path), 'utf8').split('\n');
     if (a === '[forgotten]' || b === '[forgotten]') continue;
-    if (!a?.startsWith('sbrain-person: ') || !b?.startsWith('sbrain-person: ')) throw new Error('invalid pair header');
+    if (!a?.startsWith('sbrain-person: ') || !b?.startsWith('sbrain-person: ')) throw new ReportError('invalid pair header');
     for (const line of lines) {
       if (!line || line === '[forgotten]') continue;
       const i = line.lastIndexOf(' · evidence ');
-      if (i < 0 || !line.startsWith('- [')) throw new Error('invalid relationship entry');
+      if (i < 0 || !line.startsWith('- [')) throw new ReportError('invalid relationship entry');
       add([a.replace(/^sbrain-person: /, ''), b.replace(/^sbrain-person: /, '')],
         line.slice(0, i), z.array(z.uuid()).parse(line.slice(i + ' · evidence '.length).split(' ')));
     }
   }
   for (const { pair, kind, text, evidence } of additions) {
     const days = evidence.map((id) => dates.get(id)?.toISOString().slice(0, 10)).sort();
-    if (!days.length || days.includes(undefined)) throw new Error('unknown relationship citation');
+    if (!days.length || days.includes(undefined)) throw new ReportError('unknown relationship citation');
     const date = days[0] === days.at(-1) ? days[0] : days[0] + '…' + days.at(-1);
     add(pair, '- [' + date + ' · ' + kind + '] ' + text.replace(/\s+/g, ' ').trim(), evidence);
   }
@@ -102,13 +103,65 @@ export function storePairs(wt: string, additions: PairFact[], dates: Map<string,
   return files.size;
 }
 
-export async function finishPairs(sql: Db, wt: string, redirects: Map<string, string>) {
-  const report = join(wt, pairReport);
-  const facts = existsSync(report) ? z.array(fact).parse(JSON.parse(readFileSync(report, 'utf8'))) : [];
-  const ids = [...new Set(facts.flatMap((f) => f.evidence))];
-  const rows = !ids.length ? [] : await sql<{ id: string; at: Date }[]>`
-    SELECT id, occurred_at AS at FROM events WHERE id=ANY(${ids}::uuid[]) AND erased_at IS NULL
-    UNION ALL SELECT id, at FROM messages WHERE id=ANY(${ids}::uuid[]) AND author='owner'`;
-  storePairs(wt, facts, new Map(rows.map((r) => [r.id, r.at])), redirects);
-  rmSync(report, { force: true });
+const PAIR_LABEL = 'the relationships report';
+
+/**
+ * The relationships report read without throwing (D-442): the facts code can file and every problem. A fact that does
+ * not have the shape, names a profile that is not in people/ (or one person twice) is left out; evidence that is not an
+ * event or owner message sbrain holds is dropped (a fact left with none is left out). No report: no fact, no problem.
+ * An unparseable report files no fact. `redirects`: the profiles reconcileProfiles merged, by their old path.
+ */
+export async function readPairs(sql: Db, wt: string, redirects = new Map<string, string>()): Promise<{ facts: PairFact[];
+  dates: Map<string, Date>; problems: ReportProblem[] }> {
+  const problems: ReportProblem[] = [];
+  const note = (entry: number | null, problem: string, settled: string): void => {
+    problems.push({ file: pairReport, label: PAIR_LABEL, entry, problem, settled });
+  };
+  const file = join(wt, pairReport);
+  if (!existsSync(file)) return { facts: [], dates: new Map(), problems };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    raw = undefined;
+  }
+  if (!Array.isArray(raw)) {
+    note(null, raw === undefined ? 'the report is not valid JSON' : 'the report is not a JSON array of facts', 'no relationship was filed from it');
+    return { facts: [], dates: new Map(), problems };
+  }
+  const all = [...new Set(raw.flatMap((f: unknown) => f !== null && typeof f === 'object' ? idsOf((f as { evidence?: unknown }).evidence).ids : []))];
+  const rows = !all.length ? [] : await sql<{ id: string; at: Date }[]>`
+    SELECT id::text, occurred_at AS at FROM events WHERE id=ANY(${all}::uuid[]) AND erased_at IS NULL
+    UNION ALL SELECT id::text, at FROM messages WHERE id=ANY(${all}::uuid[]) AND author='owner'`;
+  const dates = new Map(rows.map((r) => [r.id.toLowerCase(), r.at]));
+  const profiles = profileIndex(wt);
+  const facts: PairFact[] = [];
+  raw.forEach((f: unknown, i) => {
+    const n = i + 1;
+    const ev = idsOf(f !== null && typeof f === 'object' ? (f as { evidence?: unknown }).evidence : undefined);
+    const parsed = fact.omit({ evidence: true }).safeParse(f);
+    if (!parsed.success) {
+      return note(n, `the fact is not readable (${zodIssues(parsed.error)})`, 'left out');
+    }
+    const { pair } = parsed.data;
+    const missing = pair.filter((p) => !profiles.has(redirects.get(p) ?? p));
+    if (missing.length) return note(n, `pair names ${missing.join(' and ')}, not a profile in people/`, 'left out');
+    if (pair[0] === pair[1]) return note(n, 'pair names one profile twice', 'left out');
+    const evidence = ev.ids.filter((id) => dates.has(id));
+    const unknown = ev.ids.filter((id) => !dates.has(id));
+    if (ev.other > 0) note(n, 'evidence holds something other than ids', evidence.length ? 'only its ids were kept' : 'left out');
+    if (unknown.length) note(n, `evidence ${unknown.join(' ')} ${unknown.length === 1 ? 'is not the id of an event or owner message'
+      : 'are not ids of events or owner messages'} sbrain holds`, evidence.length ? 'dropped' : 'left out');
+    if (!evidence.length && ev.other === 0 && !unknown.length) note(n, 'evidence is empty', 'left out');
+    if (evidence.length) facts.push({ ...parsed.data, evidence });
+  });
+  return { facts, dates, problems };
+}
+
+/** Files the report's facts, settled per fact; what code settled is returned for "To check". */
+export async function finishPairs(sql: Db, wt: string, redirects: Map<string, string>): Promise<ReportProblem[]> {
+  const { facts, dates, problems } = await readPairs(sql, wt, redirects);
+  storePairs(wt, facts, dates, redirects);
+  rmSync(join(wt, pairReport), { force: true });
+  return problems;
 }

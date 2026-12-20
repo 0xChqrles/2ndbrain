@@ -15,7 +15,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import type { Sql } from '../core/db.js';
 import type { AgyLaneConfig } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
-import { agyEnv, runAgy, type AgyCall } from '../runner/agy.js';
+import { AGY_SIGNED_OUT_RE, agyEnv, runAgy, type AgyCall } from '../runner/agy.js';
 import { agyMeter, agyUsageWindows, AGY_SIGNED_OUT, type AgyMeter } from './agy.js';
 import type { PlanWindow } from './usage.js';
 
@@ -24,8 +24,8 @@ export const AGY_POLL_MS = 5 * 60_000;
 /** How long one read may stay silent. */
 export const AGY_POLL_REQUEST_MS = 60_000;
 
-/** agy's answer for a home that is not signed in (`agy usage`, `agy -p`). */
-export const AGY_SIGNED_OUT_TEXT = /sign in|authenticat|log in|logged in|credentials are expired/i;
+/** agy's answer for a home that is not signed in (`agy usage`, `agy -p`): the step engine's own pattern. */
+export const AGY_SIGNED_OUT_TEXT = AGY_SIGNED_OUT_RE;
 
 export type AgyUsageRead = { kind: 'windows'; windows: PlanWindow[]; unmapped: string[] } | { kind: 'signed_out' };
 

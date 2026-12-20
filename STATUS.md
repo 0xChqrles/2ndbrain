@@ -1,6 +1,8 @@
 # Status
 
-_Last updated: 2026-12-18 (live on the VPS at `main`: the usable MVP, D-427 to D-435; long citation lists, D-436; project
+_Last updated: 2026-12-20 (the disk filled by video attachments: skip a kind of file per source and drop the stored
+ones, D-443; the Knowledge conversation says why a reading failed, D-444; built, not deployed). Earlier on 2026-12-18
+(live on the VPS at `main`: the usable MVP, D-427 to D-435; long citation lists, D-436; project
 context, the Ask page with a real agent and the Claude Code plug, D-437 to D-441; repaired sleep reports, D-442).
 Previous updates: 2026-12-17 (the usable MVP built); 2026-12-16 (dated state
 across memory and answers, issue #105, D-422 to D-426); 2026-12-14 (identity resolution, D-414; the web cockpit's
@@ -50,6 +52,16 @@ Deployed at `main` after a backup and a passing restore test; serve is enabled a
   login`, deploy/README.md). `MEMORY.md` grew from 1.3 to 4.3 MB in that first sleep: statements copied to new lines
   carry their whole citation lists (agents read the compact form, D-436, so only the file on disk is heavy). The Codex
   login is revoked (the monthly retrospective needs it). Backups are on the same disk. Location has never stored a row.
+- **Disk filled on 2026-12-19 by attachment downloads of a history catch-up (D-443).** A Telegram catch-up stored every
+  file of the owner's account, about 210 GB of video, under `<data dir>/files/`; the nightly backup copies files into
+  its repository on the same disk, so the disk filled and PostgreSQL refused writes [R:owner's report and the server's
+  logs, 2026-12-19]. The owner decided on 2026-12-20 to delete the videos from the server and stop downloading them
+  (they stay on Telegram). Built on branch `skip-videos`, not deployed: migrations 0054 and 0055, the per-source setting
+  `scope.attachments_skip_kinds` and `sbrain source files` / `sbrain source drop-files <id> --kind video --confirm`
+  (dry run first; safe to run again). The same day the Knowledge conversation failed two questions with no reason while
+  the Google plan's sign-in was lost (`agy_not_signed_in` in serve's log): it now says why and names `sudo sbrain agy
+  login` (D-444). [UNVERIFIED] on the server: the drop-files run on the real rows, the backup repository's space after
+  its next prune, the page's sentence with the real agy error text.
 
 ### Project chat (2026-12-18, D-437 to D-441, no migration, deployed 2026-12-18)
 

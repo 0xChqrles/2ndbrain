@@ -8,9 +8,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { attachmentPath, attachmentText, filePath, isTextLike, putFile }
+import { absentFileNote, attachmentPath, attachmentText, filePath, isTextLike, mimeKind, putFile, skipKindsFromScope }
   from '../src/core/attachments.js';
-import { AttachmentTooLarge, maxBytesFromScope, readCapped } from '../src/conn/attachments.js';
+import { AttachmentTooLarge, maxBytesFromScope, prepareAttachments, readCapped, type AttachmentRef } from '../src/conn/attachments.js';
 import { fetchSlackFile, slackAttachmentRefs } from '../src/conn/slack/files.js';
 import { ingestEvent, sweepHistory, type SlackSource } from '../src/conn/slack/ingest.js';
 import { RawSlack } from '../src/conn/slack/raw.js';
@@ -58,6 +58,20 @@ describe('the file store', () => {
     expect(maxBytesFromScope({})).toBe(Number.POSITIVE_INFINITY);
     expect(maxBytesFromScope({ attachments_max_bytes: 5 })).toBe(5);
     expect(maxBytesFromScope({ attachments_max_bytes: -1 })).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('skips no kind unless the source scope lists it (D-443); a file with no MIME type has no kind', () => {
+    expect(skipKindsFromScope({})).toEqual([]);
+    expect(skipKindsFromScope(null)).toEqual([]);
+    expect(skipKindsFromScope({ attachments_skip_kinds: 'video' })).toEqual([]);
+    expect(skipKindsFromScope({ attachments_skip_kinds: ['Video', ' audio ', 'video', 3, 'not a kind!'] })).toEqual(['video', 'audio']);
+    expect(mimeKind('Video/MP4')).toBe('video');
+    expect(mimeKind('audio/ogg; codecs=opus')).toBe('audio');
+    expect(mimeKind(null)).toBeNull();
+    expect(mimeKind('')).toBeNull();
+    expect(mimeKind('/x')).toBeNull();
+    expect(absentFileNote('skipped_kind')).toMatch(/owner's setting skips this kind/);
+    expect(absentFileNote('failed')).toBe('failed');
   });
 
   it('reads a body up to the cap and no further', async () => {
@@ -185,6 +199,48 @@ describe.skipIf(!TEST_DB_URL)('attachments (live database)', () => {
     expect(r).toMatchObject({ stored: 1, incomplete: [] });
     expect(fetched).toEqual(['https://files.slack.com/F0SWEPT01']);
     expect(await db.sql`SELECT status FROM attachments WHERE file_key = 'F0SWEPT01'`).toEqual([{ status: 'stored' }]);
+  });
+
+  it('a kind the source skips is never downloaded nor reused, before any other check; others are as before (D-443)', async () => {
+    const fetched: string[] = [];
+    const ref = (fileKey: string, mime: string | null, size: number | null = 10): AttachmentRef => ({ fileKey, name: `${fileKey}.bin`,
+      mime, size, link: `https://synthetic-example.slack.com/files/U0ALEX001/${fileKey}`,
+      fetch: async () => { fetched.push(fileKey); return Buffer.from(`bytes of ${fileKey}`); } });
+    const opts = { dataDir, maxBytes: 64 };
+    try {
+      // Off by default: a video is downloaded and stored like any file.
+      const download = async (url: string) => { fetched.push(url.replace('https://files.slack.com/', '')); return Buffer.from('x'); };
+      expect(await ingestEvent(db.sql, SRC, shareEvent('1796115640.000100', [{ ...f('F0VID0001', 10), mimetype: 'video/mp4' }]),
+        { ...opts, download })).toBe('stored');
+      expect(await db.sql`SELECT status FROM attachments WHERE file_key = 'F0VID0001'`).toEqual([{ status: 'stored' }]);
+      expect(fetched).toEqual(['F0VID0001']);
+      await db.sql`UPDATE sources SET scope = ${db.sql.json({ attachments_skip_kinds: ['video', 'Audio'] })} WHERE id = ${SRC.id}`;
+      // The same file on a new message: the skip comes before the reuse of the stored copy, so not even that is taken.
+      await ingestEvent(db.sql, SRC, shareEvent('1796115650.000100', [{ ...f('F0VID0001', 10), mimetype: 'video/mp4' }]),
+        { ...opts, download });
+      const prepared = await prepareAttachments(db.sql, SRC.id, [ref('F0VID0001', 'video/mp4'), ref('F0AUD0001', 'AUDIO/ogg', 5000),
+        ref('F0NOTYPE1', null), ref('F0DOC0001', 'text/plain')], opts);
+      expect(prepared.map((p) => [p.fileKey, p.status, p.sha256 === null])).toEqual([['F0VID0001', 'skipped_kind', true],
+        ['F0AUD0001', 'skipped_kind', true], ['F0NOTYPE1', 'stored', false], ['F0DOC0001', 'stored', false]]);
+      // Name, type, the declared size and the link are kept; the size cap is not what skipped it.
+      expect(prepared[1]).toMatchObject({ name: 'F0AUD0001.bin', mime: 'AUDIO/ogg', size: 5000,
+        link: 'https://synthetic-example.slack.com/files/U0ALEX001/F0AUD0001' });
+      expect(fetched).toEqual(['F0VID0001', 'F0NOTYPE1', 'F0DOC0001']);
+      const [row] = await db.sql<{ status: string; sha256: string | null; mime: string; size: string; original_link: string; id: string }[]>`
+        SELECT a.id, a.status, a.sha256, a.mime, a.size::text AS size, a.original_link FROM attachments a
+        JOIN raw_inbound r ON r.id = a.raw_id WHERE r.external_id = 'C0RUNTIME1:1796115650.000100'`;
+      expect(row).toMatchObject({ status: 'skipped_kind', sha256: null, mime: 'video/mp4', size: '10',
+        original_link: 'https://synthetic-example.slack.com/files/U0ALEX001/F0VID0001' });
+      expect(await attachmentPath(db.sql, dataDir, row?.id ?? '')).toBeNull();
+      expect(await attachmentText(db.sql, dataDir, row?.id ?? '')).toBeNull();
+      // The redelivery downloads nothing and writes nothing twice.
+      expect(await ingestEvent(db.sql, SRC, shareEvent('1796115650.000100', [{ ...f('F0VID0001', 10), mimetype: 'video/mp4' }]),
+        { ...opts, download })).toBe('duplicate');
+      expect(await db.sql`SELECT 1 FROM attachments WHERE file_key = 'F0VID0001' AND status = 'skipped_kind'`).toHaveLength(1);
+      expect(fetched).toHaveLength(3);
+    } finally {
+      await db.sql`UPDATE sources SET scope = '{}' WHERE id = ${SRC.id}`;
+    }
   });
 
   it('the text of a text-like file is whole, however long (no excerpt cut, D-321); binary has none', async () => {

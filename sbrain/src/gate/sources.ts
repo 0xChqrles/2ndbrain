@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
+import { skipKindsFromScope, skipKindsProblem } from '../core/attachments.js';
 import type { JsonObject } from '../core/hash.js';
 import { audit } from './gateway.js';
 
@@ -42,8 +43,14 @@ export const AddSourceInput = z.strictObject({
   domain: SourceDomain,
   /** Null: the domain's default, `main` for every domain (D-326). */
   defaultScope: ScopeValue.nullable(),
-  /** The connector's read scope (sources.scope, e.g. Telegram `channels` / `exclude`); undefined keeps the current one. */
-  readScope: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * The connector's read scope (sources.scope, e.g. Telegram `channels` / `exclude`); undefined keeps the current one.
+   * It replaces the current one, except `attachments_skip_kinds` (D-443): kept when the new scope does not name it (an
+   * empty list clears it), so a re-add that changes something else never resumes the download of a dropped kind.
+   */
+  readScope: z.record(z.string(), z.unknown())
+    .refine((s) => skipKindsProblem(s) === null, { message: 'attachments_skip_kinds is a list of MIME top-level types' })
+    .optional(),
   /**
    * When sbrain starts reading the source (D-348): messages before it are absorbed, never triaged. Undefined: now on
    * insert and on a re-add from `revoked`; a re-add of a paused or active source keeps its date.
@@ -52,7 +59,9 @@ export const AddSourceInput = z.strictObject({
 });
 export type AddSourceInput = z.infer<typeof AddSourceInput>;
 
-export type AddSourceResult = { ok: true; created: boolean; was: string | null } | { ok: false; reason: 'connector_mismatch' };
+export type AddSourceResult = { ok: true; created: boolean; was: string | null;
+  /** The skip list a re-add kept because its read scope did not name it (D-443); absent when none was kept. */
+  keptSkipKinds?: string[] } | { ok: false; reason: 'connector_mismatch' };
 
 /**
  * Creates the source, or updates it (account, domain, default scope, read scope) and makes it active again: a paused,
@@ -62,10 +71,15 @@ export type AddSourceResult = { ok: true; created: boolean; was: string | null }
 export async function addSource(sql: Sql, raw: AddSourceInput, actor: string): Promise<AddSourceResult> {
   const input = AddSourceInput.parse(raw);
   return sql.begin(async (tx) => {
-    const [prev] = await tx<{ connector: string; status: string }[]>`
-      SELECT connector, status FROM sources WHERE id = ${input.id} FOR UPDATE`;
+    const [prev] = await tx<{ connector: string; status: string; scope: unknown }[]>`
+      SELECT connector, status, scope FROM sources WHERE id = ${input.id} FOR UPDATE`;
     if (prev && prev.connector !== input.connector) return { ok: false, reason: 'connector_mismatch' } as const;
-    const readScope = (input.readScope ?? null) as JsonObject | null;
+    let readScope = (input.readScope ?? null) as JsonObject | null;
+    // The owner's skip list survives a read scope that does not name it (D-443).
+    const prevKinds = skipKindsFromScope(prev?.scope);
+    const keptSkipKinds = readScope !== null && !Object.hasOwn(readScope, 'attachments_skip_kinds') && prevKinds.length > 0
+      ? prevKinds : null;
+    if (readScope !== null && keptSkipKinds !== null) readScope = { ...readScope, attachments_skip_kinds: keptSkipKinds };
     const at = input.activatedAt ?? null;
     if (prev) {
       await tx`
@@ -84,7 +98,7 @@ export async function addSource(sql: Sql, raw: AddSourceInput, actor: string): P
     await audit(tx, { actor, event: 'source.add', payload: { source: input.id, connector: input.connector,
       domain: input.domain, default_scope: input.defaultScope, was: prev?.status ?? null,
       ...(at ? { activated_at: at.toISOString() } : {}) } });
-    return { ok: true, created: !prev, was: prev?.status ?? null };
+    return { ok: true, created: !prev, was: prev?.status ?? null, ...(keptSkipKinds ? { keptSkipKinds } : {}) };
   });
 }
 

@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { filePath } from '../core/attachments.js';
+import { filePath, lockFile } from '../core/attachments.js';
 import type { Sql } from '../core/db.js';
 import { FORGET_KINDS, forget, forgetPlan, type ForgetKind, type ForgetNotes } from '../gate/forget.js';
 import type { GateDeps } from '../gate/gateway.js';
@@ -180,12 +180,17 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
   if (!r.ok) { io.err(`forget: ${r.error}`); return 1; }
   let blobs = 0;
   if (opts.dataDir && r.files.length > 0) {
-    const still = await sql<{ sha256: string }[]>`SELECT DISTINCT sha256 FROM attachments WHERE sha256 = ANY(${r.files})`;
-    const kept = new Set(still.map((x) => x.sha256));
+    const dataDir = opts.dataDir;
     for (const sha of r.files) {
-      if (kept.has(sha)) continue;
-      await rm(filePath(opts.dataDir, sha), { force: true });
-      blobs++;
+      // Under the file's lock (D-443): a connector about to claim the same bytes either committed first (kept) or
+      // finds the file gone and downloads it again; a stored row never claims a removed file.
+      const removed = await sql.begin(async (tx) => {
+        await lockFile(tx, sha, 'exclusive');
+        if ((await tx`SELECT 1 FROM attachments WHERE sha256 = ${sha} LIMIT 1`).length > 0) return false;
+        await rm(filePath(dataDir, sha), { force: true });
+        return true;
+      });
+      if (removed) blobs++;
     }
   }
   // The project contexts Claude Code sessions load (D-439): rebuilt without it at their next start.

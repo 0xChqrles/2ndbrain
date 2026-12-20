@@ -556,7 +556,24 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
   its source's `activated_at` is routed to the `absorb` job (§7.6), never Q-read and never answered; every sweep runs to the end of each conversation (no page
   cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
   tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
-  their text passed whole.
+  their text passed whole. The owner can also list kinds of file a source never downloads,
+  `scope.attachments_skip_kinds` (MIME top-level types such as `"video"`, `"audio"`; none by default, D-443): such a file
+  gets an `attachments` row with status `skipped_kind` (no sha256; name, MIME type, declared size and link kept), the
+  check coming before any reuse or download in `prepareAttachments` (Telegram, Slack, Bear, sim), which reads the list
+  for each message so a change applies to a running connector; a file with no MIME type is never skipped by kind.
+  Readers treat it as any file that was not stored (no path, no text) and say it is the owner's setting.
+  `sbrain source files <id>` counts a source's rows by kind and status; `sbrain source drop-files <id> --kind <kind>
+  [--confirm]` (dry run without `--confirm`) adds the kind to that list, removes each stored file of the kind that no
+  other stored row uses (any source, any kind), and turns the rows into `skipped_kind`, batch by batch (`gate/files.ts`),
+  one short transaction per file: a file is removed before its rows are updated in the same transaction, so a crash
+  leaves rows that still say `stored` for a missing file, which the next run finishes; a finished run leaves none. The
+  removal holds the file's advisory lock (`lockFile`), which a connector's `insertAttachments` takes shared and under
+  which it checks the file is still there: a connector about to claim the same bytes either committed first (the file
+  is kept) or rolls back with `AttachmentFileGone` and downloads the file on its next pass, so it works while serve
+  runs; `forget` removes files the same way. A re-add whose `--read-scope` does not name `attachments_skip_kinds` keeps
+  the list (`[]` clears it), and `source add` refuses a list the connectors would ignore (`"video/mp4"`, a string).
+  Bear rows stored before D-443 got their video and audio type from migration 0055. Like `attachments_max_bytes`, an
+  owner-set ingestion setting, not a cap on agents.
   Telegram history pages are stored individually (D-396). A provider flood wait suspends the current page
   until Telegram allows the next read or the connector stops. A short page may reflect filtering. Only an
   empty page, the lower message bound or the configured start completes the chat and advances its cursor.

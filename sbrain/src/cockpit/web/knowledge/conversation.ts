@@ -8,14 +8,22 @@
 // the halt watcher kills its process. A forget (run in the CLI's process) drops every conversation at the next visit:
 // an answer may quote what was forgotten.
 //
+// A reading that fails says why in one sentence chosen by code (D-444), never the model call's raw error: the Google
+// plan not signed in (agy's words in the error, or the agy poller's last reading of the lane) names the fix, `sudo
+// sbrain agy login`; the other step errors each have their sentence. The failed question stays in the field. No other
+// vendor is tried (D-243: the route's ladder is the Google plan only).
+//
 // With serve stopped (`sbrain cockpit web` alone) there is no conversation and the page says so; what was typed into
 // a page left open is shown back, never lost.
 
 import type { Sql } from '../../../core/db.js';
 import { lastForget } from '../../../gate/forget.js';
 import { controlLevel } from '../../../gate/halt.js';
+import { agySignedOut } from '../../../llmproxy/agy.js';
 import type { ArchiveCall } from '../../../orch/archive-input.js';
 import { git, gitOrThrow, indexable, readBlobs } from '../../../orch/knowledge.js';
+import { agyNotSignedIn } from '../../../runner/agy.js';
+import { StepError, type StepErrorCode } from '../../../runner/engine.js';
 import { esc } from '../html.js';
 import { ASK_CSS, ASK_JS, ASK_LOCATION, AskRefused, previewChat, readWith } from './ask-web.js';
 import type { KnowledgeHandler, KnowledgeResponse } from './context.js';
@@ -35,6 +43,19 @@ export type LiveAsk = ReturnType<typeof liveChat>;
 // In English, as the rest of the Knowledge section.
 const HALTED = 'sbrain is halted: the question was not asked, or its reading stopped. Resume from Controls, then ask it again.';
 const NO_LANE = 'No Gemini lane (the Google plan, agy) is set up on this server: the question was not asked.';
+// A reading that failed, said in one sentence chosen by code (D-444): the model call's error is never shown as is.
+const NOT_SIGNED_IN = 'The Google plan is not signed in on this server, so Gemini could not read the question: '
+  + 'run sudo sbrain agy login on the server, then ask it again.';
+const FAILED: Readonly<Partial<Record<StepErrorCode, string>>> = {
+  shed: 'The Google plan refused this reading (its quota is used up, or Google is overloaded): ask it again later.',
+  exhausted: 'The Google plan has no room for this reading now: ask it again later.',
+  timeout: 'Gemini stopped answering and the reading was given up after a long silence: ask it again.',
+  killed: 'The reading was stopped before it answered (serve restarted, or the server ran short of memory): ask it again.',
+  upstream: 'Google failed to answer this reading: ask it again; if it keeps failing, sudo sbrain agy status says why.',
+  engine: 'agy could not run this reading on the server: sudo sbrain agy status says why.',
+  invalid_output: 'Gemini answered twice in a form the page cannot read: ask it again, or rephrase it.',
+};
+const UNKNOWN = 'The reading failed before an answer, for a reason the page does not know (serve\'s log has it): ask it again.';
 const NOT_TAKEN = 'This question was not sent: the page had changed, or an answer is on its way. Your text is kept below.';
 const NO_CHECK = 'Nothing to check: give a message id, after an answer.';
 const TITLE = 'Ask my memory';
@@ -86,8 +107,20 @@ export function liveChat(o: { sql: Sql; knowledgeDir: string | null; port: Knowl
         throw err;
       }
     };
-    return readWith(sql, guarded, snap.read, { files: snap.files, at: o.now(), zone: tz }, q, history, update);
+    try {
+      return await readWith(sql, guarded, snap.read, { files: snap.files, at: o.now(), zone: tz }, q, history, update);
+    } catch (err) {
+      if (err instanceof AskRefused) throw err;
+      throw new AskRefused(await failedReading(err));
+    }
   }, async (trace, id) => (await explainRecord(sql, trace, id, { known: null, sources: null, scope: null, at: o.now() })).text);
+
+  /** Why a reading failed, in words chosen by code: agy's sign-in first (its words, or the poller's last reading). */
+  async function failedReading(err: unknown): Promise<string> {
+    const refused = err instanceof StepError && (err.code === 'shed' || err.code === 'engine' || err.code === 'upstream');
+    if (agyNotSignedIn(err) || (refused && await agySignedOut(sql).catch(() => false))) return NOT_SIGNED_IN;
+    return (err instanceof StepError ? FAILED[err.code] : undefined) ?? UNKNOWN;
+  }
 
   return {
     submit: chat.submit,

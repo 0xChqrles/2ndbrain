@@ -13,7 +13,7 @@
 //                              recordCall(c): one `ledger` row per agy call (lane gemini-plan, provider google, tokens =
 //                              the run's total tokens, no dollars: the plan bills it)
 
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
 import type { AgyCall } from '../runner/agy.js';
 import type { PlanWindow } from './usage.js';
@@ -26,6 +26,16 @@ export const AGY_WINDOWS: Readonly<Record<string, string>> = { '5h': '5h', weekl
 
 /** The `overall` row of a home that is not signed in (or whose sign-in lapsed). */
 export const AGY_SIGNED_OUT: PlanWindow = { window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false };
+
+/**
+ * True when the lane's last reading is AGY_SIGNED_OUT (the poller found the home not signed in, D-354): what the
+ * Knowledge conversation says when a reading fails (D-443).
+ */
+export async function agySignedOut(sql: Db): Promise<boolean> {
+  const rows = await sql<{ window_name: string; status: string | null; utilization: number | null }[]>`
+    SELECT window_name, status, utilization FROM plan_windows WHERE lane = ${AGY_LANE} AND account = ${AGY_ACCOUNT}`;
+  return rows.some((r) => r.window_name === AGY_SIGNED_OUT.window && r.status === AGY_SIGNED_OUT.status && r.utilization === null);
+}
 
 interface Bucket { id?: unknown; window?: unknown; remaining_fraction?: unknown; reset_time?: unknown }
 interface Group { name?: unknown; buckets?: unknown }

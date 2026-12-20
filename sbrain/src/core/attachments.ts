@@ -41,6 +41,42 @@ export function skipKindsFromScope(scope: unknown): string[] {
 }
 
 /**
+ * What is wrong with a scope's `attachments_skip_kinds` as the owner wrote it, or null when it is absent or a list of
+ * kinds. The connectors read the list leniently (skipKindsFromScope never stops one); `sbrain source add --read-scope`
+ * refuses a list they would ignore, so the owner never sets a skip that does nothing (a full MIME type, a string).
+ */
+export function skipKindsProblem(scope: unknown): string | null {
+  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) return null;
+  if (!Object.hasOwn(scope, 'attachments_skip_kinds')) return null;
+  const v = (scope as Record<string, unknown>)['attachments_skip_kinds'];
+  const bad = Array.isArray(v) ? v.find((k) => typeof k !== 'string' || !KIND_RE.test(k.trim().toLowerCase())) : v;
+  if (Array.isArray(v) && bad === undefined) return null;
+  return `attachments_skip_kinds is a list of MIME top-level types, e.g. ["video", "audio"] (not ${JSON.stringify(bad)})`;
+}
+
+/**
+ * Serializes the removal of a stored file with the insert of a row that claims it (D-443). A connector writes a file
+ * before its transaction and inserts the row in it; `drop-files` and `forget` remove a file once no committed stored
+ * row uses it. The inserting transaction takes this lock shared and checks the file is still there; the remover takes
+ * it exclusive around its check and removal. So either the remover sees the committed row and keeps the file, or the
+ * insert sees the file gone and throws AttachmentFileGone (its transaction rolls back and the connector's retry
+ * downloads the file again): a stored row never claims a removed file.
+ */
+export async function lockFile(tx: Db, sha: string, mode: 'shared' | 'exclusive'): Promise<void> {
+  const key = `attachment-file:${sha}`;
+  if (mode === 'shared') await tx`SELECT pg_advisory_xact_lock_shared(hashtextextended(${key}, 0))`;
+  else await tx`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+}
+
+/** A file a connector stored was removed (drop-files, forget) before its row committed: the transaction must retry. */
+export class AttachmentFileGone extends Error {
+  override name = 'AttachmentFileGone';
+  constructor(sha: string) {
+    super(`attachment file ${sha} was removed before its row was written; the message is read again on the next pass`);
+  }
+}
+
+/**
  * Where a reader shows why an attachment has no file: the status as stored, except `skipped_kind`, said in words (the
  * owner's setting, D-443), so an agent does not take it for a failure.
  */

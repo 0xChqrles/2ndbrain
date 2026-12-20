@@ -8,7 +8,8 @@
 // download error).
 
 import { z } from 'zod';
-import { exists, filePath, mimeKind, putFile, skipKindsFromScope, type AttachmentStatus } from '../core/attachments.js';
+import { AttachmentFileGone, exists, filePath, lockFile, mimeKind, putFile, skipKindsFromScope, type AttachmentStatus }
+  from '../core/attachments.js';
 import type { Db } from '../core/db.js';
 
 export type { AttachmentStatus } from '../core/attachments.js';
@@ -34,6 +35,11 @@ export interface PreparedAttachment {
   link: string | null;
   status: AttachmentStatus;
   sha256: string | null;
+  /**
+   * Where a stored file is (<data dir>/files/<sha256>): insertAttachments checks it is still there under the file's
+   * lock (lockFile, D-443). Absent: no check (a row built by hand).
+   */
+  path?: string;
 }
 
 export class AttachmentTooLarge extends Error {
@@ -79,7 +85,8 @@ export async function prepareAttachments(sql: Db, sourceId: string, refs: readon
       WHERE source_id = ${sourceId} AND file_key = ${ref.fileKey} AND status = 'stored'
       ORDER BY created_at DESC LIMIT 1`;
     if (seen && (await exists(filePath(opts.dataDir, seen.sha256)))) {
-      out.push({ ...base, size: seen.size === null ? ref.size : Number(seen.size), status: 'stored', sha256: seen.sha256 });
+      out.push({ ...base, size: seen.size === null ? ref.size : Number(seen.size), status: 'stored', sha256: seen.sha256,
+        path: filePath(opts.dataDir, seen.sha256) });
       continue;
     }
     if (ref.size !== null && ref.size > opts.maxBytes) {
@@ -93,7 +100,8 @@ export async function prepareAttachments(sql: Db, sourceId: string, refs: readon
     try {
       const bytes = await ref.fetch(opts.maxBytes);
       if (bytes.byteLength > opts.maxBytes) throw new AttachmentTooLarge();
-      out.push({ ...base, size: bytes.byteLength, status: 'stored', sha256: await putFile(opts.dataDir, bytes) });
+      const sha = await putFile(opts.dataDir, bytes);
+      out.push({ ...base, size: bytes.byteLength, status: 'stored', sha256: sha, path: filePath(opts.dataDir, sha) });
     } catch (err) {
       out.push({ ...base, status: err instanceof AttachmentTooLarge ? 'skipped_too_large' : 'failed', sha256: null });
     }
@@ -101,8 +109,18 @@ export async function prepareAttachments(sql: Db, sourceId: string, refs: readon
   return out;
 }
 
+/**
+ * Inserts a raw row's attachment rows, in the caller's transaction. A stored file is checked under its lock (lockFile):
+ * when `sbrain source drop-files` or `forget` removed it since prepareAttachments (the same bytes dropped from another
+ * source or kind), this throws AttachmentFileGone, the transaction rolls back and the connector's next pass downloads
+ * the file again, so no stored row claims a file that is gone (D-443).
+ */
 export async function insertAttachments(tx: Db, rawId: string, sourceId: string, prepared: readonly PreparedAttachment[]): Promise<void> {
   for (const [i, a] of prepared.entries()) {
+    if (a.status === 'stored' && a.sha256 !== null && a.path !== undefined) {
+      await lockFile(tx, a.sha256, 'shared');
+      if (!(await exists(a.path))) throw new AttachmentFileGone(a.sha256);
+    }
     await tx`
       INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, mime, size, sha256, status, original_link)
       VALUES (${rawId}, ${sourceId}, ${i}, ${a.fileKey}, ${a.name}, ${a.mime}, ${a.size}, ${a.sha256}, ${a.status}, ${a.link})`;

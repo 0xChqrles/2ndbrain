@@ -3,12 +3,13 @@
 // marks the rows skipped_kind; a file another source or kind still uses is kept; a crash between a file's removal and
 // its rows' update is finished by the next run; a second run changes nothing. Synthetic data only.
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { filePath, putFile } from '../src/core/attachments.js';
-import { prepareAttachments } from '../src/conn/attachments.js';
+import { AttachmentFileGone, filePath, putFile } from '../src/core/attachments.js';
+import { insertAttachments, prepareAttachments, type AttachmentRef } from '../src/conn/attachments.js';
+import type { Db } from '../src/core/db.js';
 import { runSource } from '../src/cli/source.js';
 import { dropFiles, dropFilesPlan, sourceFiles } from '../src/gate/files.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -158,5 +159,128 @@ describe.skipIf(!TEST_DB_URL)('source files and drop-files (live database)', () 
     expect(await dropFiles(db.sql, 'slack-test', 'audio', { dataDir, actor: 'owner:cli', batch: 3 })).toMatchObject({ added: false, rows: 0 });
     expect(await scope('slack-test')).toEqual({ attachments_skip_kinds: ['audio'] });
     expect((await rowsOf('slack-test')).filter((x) => x.status === 'skipped_kind')).toHaveLength(7);
+  });
+});
+
+describe.skipIf(!TEST_DB_URL)('drop-files racing a connector, and older Bear rows (live database)', () => {
+  let db: FreshDb;
+  let dataDir: string;
+  let ext = 0;
+  const opts = () => ({ dataDir, maxBytes: Number.POSITIVE_INFINITY });
+  const clip = (n: string) => Buffer.from(`synthetic clip ${n} `.repeat(40));
+
+  /** A raw row of `source`, in the caller's transaction. */
+  async function raw(tx: Db, source: string): Promise<string> {
+    const [r] = await tx<{ id: string }[]>`
+      INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES (${source}, 'acct', ${`r${++ext}`}, '{}') RETURNING id`;
+    return r?.id ?? '';
+  }
+  /** What a connector does: downloads first, then inserts the raw row and its attachment rows in one transaction. */
+  async function store(source: string, refs: AttachmentRef[]) {
+    const prepared = await prepareAttachments(db.sql, source, refs, opts());
+    await db.sql.begin(async (tx) => insertAttachments(tx, await raw(tx, source), source, prepared));
+  }
+  const ref = (key: string, mime: string, bytes: Buffer, fetched: string[] = []): AttachmentRef => ({ fileKey: key, name: `${key}.bin`,
+    mime, size: bytes.byteLength, link: null, fetch: async () => { fetched.push(key); return bytes; } });
+  const rowsOf = (source: string) => db.sql<{ file_key: string; status: string; sha256: string | null; mime: string | null }[]>`
+    SELECT file_key, status, sha256, mime FROM attachments WHERE source_id = ${source} ORDER BY created_at, ordinal`;
+
+  beforeAll(async () => {
+    db = await freshDb();
+    dataDir = mkdtempSync(join(tmpdir(), 'sbrain-drop-race-'));
+    await db.sql`
+      INSERT INTO sources (id, connector, account_ref, domain, directions, scope, status, authorized_by) VALUES
+        ('tg-a', 'telegram_user', '5000000001', 'synthetic', ARRAY['in'], '{}', 'active', 'seed'),
+        ('tg-b', 'telegram_user', '5000000002', 'synthetic', ARRAY['in'], '{}', 'active', 'seed'),
+        ('tg-d', 'telegram_user', '5000000003', 'synthetic', ARRAY['in'], '{}', 'active', 'seed'),
+        ('slack-c', 'slack', 'T0SYNTH01/U0OWNER01', 'synthetic', ARRAY['in'], '{}', 'active', 'seed'),
+        ('bear', 'bear', 'mac', 'synthetic', ARRAY['in'], '{}', 'active', 'seed')`;
+  });
+  afterAll(async () => {
+    await db.drop();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('another source that downloaded the same bytes before drop-files removed them rolls back, and its retry stores the file again', async () => {
+    const bytes = clip('one');
+    await store('tg-a', [ref('doc:1', 'video/mp4', bytes)]);
+    const sha = (await rowsOf('tg-a'))[0]?.sha256 ?? '';
+    // slack-c (no skip list) receives the same bytes: the file is on disk already, so nothing new is written.
+    const prepared = await prepareAttachments(db.sql, 'slack-c', [ref('F0CLIP1', 'video/mp4', bytes)], opts());
+    expect(prepared[0]).toMatchObject({ status: 'stored', sha256: sha });
+    // drop-files runs before slack-c's transaction commits: no committed row uses the file, so it goes.
+    expect(await dropFiles(db.sql, 'tg-a', 'video', { dataDir, actor: 'owner:cli' })).toMatchObject({ rows: 1, removed: 1, kept: 0 });
+    expect(existsSync(filePath(dataDir, sha))).toBe(false);
+    // slack-c's insert finds the file gone and rolls back: no stored row claims a removed file.
+    await expect(db.sql.begin(async (tx) => insertAttachments(tx, await raw(tx, 'slack-c'), 'slack-c', prepared)))
+      .rejects.toBeInstanceOf(AttachmentFileGone);
+    expect(await rowsOf('slack-c')).toEqual([]);
+    // Its next pass downloads the file again.
+    const fetched: string[] = [];
+    await store('slack-c', [ref('F0CLIP1', 'video/mp4', bytes, fetched)]);
+    expect(fetched).toEqual(['F0CLIP1']);
+    expect(await rowsOf('slack-c')).toEqual([{ file_key: 'F0CLIP1', status: 'stored', sha256: sha, mime: 'video/mp4' }]);
+    expect(existsSync(filePath(dataDir, sha))).toBe(true);
+    // A second drop-files of tg-a changes nothing and keeps slack-c's file.
+    expect(await dropFiles(db.sql, 'tg-a', 'video', { dataDir, actor: 'owner:cli' })).toMatchObject({ rows: 0, removed: 0 });
+    expect(existsSync(filePath(dataDir, sha))).toBe(true);
+  });
+
+  it('the same bytes under another kind of the same source: the same, the insert rolls back', async () => {
+    const bytes = clip('two');
+    await store('tg-b', [ref('doc:2', 'video/mp4', bytes)]);
+    const prepared = await prepareAttachments(db.sql, 'tg-b', [ref('doc:3', 'application/octet-stream', bytes)], opts());
+    expect(await dropFiles(db.sql, 'tg-b', 'video', { dataDir, actor: 'owner:cli' })).toMatchObject({ rows: 1, removed: 1 });
+    await expect(db.sql.begin(async (tx) => insertAttachments(tx, await raw(tx, 'tg-b'), 'tg-b', prepared)))
+      .rejects.toBeInstanceOf(AttachmentFileGone);
+    expect((await rowsOf('tg-b')).map((r) => r.status)).toEqual(['skipped_kind']);
+  });
+
+  it('a connector transaction that claims the file first holds drop-files until it commits, and the file is kept', async () => {
+    const bytes = clip('three');
+    await store('tg-d', [ref('doc:4', 'video/mp4', bytes)]);
+    const sha = (await rowsOf('tg-d')).find((r) => r.file_key === 'doc:4')?.sha256 ?? '';
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    const prepared = await prepareAttachments(db.sql, 'slack-c', [ref('F0CLIP3', 'video/mp4', bytes)], opts());
+    let inserted!: () => void;
+    let commit!: () => void;
+    const insertedP = new Promise<void>((r) => { inserted = r; });
+    const commitP = new Promise<void>((r) => { commit = r; });
+    const connector = db.sql.begin(async (tx) => {
+      await insertAttachments(tx, await raw(tx, 'slack-c'), 'slack-c', prepared);
+      inserted();
+      await commitP;
+    });
+    await insertedP;
+    let done = false;
+    const drop = dropFiles(db.sql, 'tg-d', 'video', { dataDir, actor: 'owner:cli' }).then((r) => { done = true; return r; });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(done).toBe(false); // waiting on the file's lock
+    commit();
+    await connector;
+    expect(await drop).toMatchObject({ rows: 1, removed: 0, kept: 1 });
+    expect(existsSync(filePath(dataDir, sha))).toBe(true);
+    expect((await rowsOf('slack-c')).find((r) => r.file_key === 'F0CLIP3')).toMatchObject({ status: 'stored', sha256: sha });
+  });
+
+  it('Bear video and audio rows stored without a MIME type get one (migration 0055), so drop-files reaches them', async () => {
+    const r = await db.sql<{ id: string }[]>`
+      INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES ('bear', 'mac', 'note:1:x', '{}') RETURNING id`;
+    const files = [['clip.MOV', 'old clip'], ['memo.m4a', 'old memo'], ['notes.xyz', 'other']] as const;
+    for (const [i, [name, text]] of files.entries()) {
+      const s = await putFile(dataDir, Buffer.from(text));
+      await db.sql`INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, mime, size, sha256, status)
+        VALUES (${r[0]?.id ?? ''}, 'bear', ${i}, ${name}, ${name}, NULL, 8, ${s}, 'stored')`;
+    }
+    // A non-Bear row with no type is left alone.
+    await store('tg-a', [{ ...ref('doc:9', 'video/mp4', clip('nine')), name: 'doc9.mp4', mime: null }]);
+    expect(await dropFilesPlan(db.sql, 'bear', 'video')).toMatchObject({ rows: 0 });
+    const text = readFileSync(join(import.meta.dirname, '../migrations/0055_bear_media_mime.sql'), 'utf8');
+    await db.sql.unsafe(text);
+    await db.sql.unsafe(text); // idempotent
+    expect((await rowsOf('bear')).map((x) => x.mime)).toEqual(['video/quicktime', 'audio/mp4', null]);
+    expect((await rowsOf('tg-a')).find((x) => x.file_key === 'doc:9')?.mime).toBeNull();
+    expect(await dropFiles(db.sql, 'bear', 'video', { dataDir, actor: 'owner:cli' })).toMatchObject({ rows: 1, removed: 1 });
+    expect((await rowsOf('bear')).map((x) => x.status)).toEqual(['skipped_kind', 'stored', 'stored']);
   });
 });

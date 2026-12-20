@@ -126,6 +126,32 @@ describe.skipIf(!TEST_DB_URL)('source and route commands (live database)', () =>
       '--read-scope', '[]'])).code).toBe(64);
   });
 
+  it('a re-add with a read scope keeps the attachments skip list unless it names it; a list the connectors would ignore is refused (D-443)', async () => {
+    const scope = async () => (await db.sql<{ scope: unknown }[]>`SELECT scope FROM sources WHERE id = 'tg-skip'`)[0]?.scope;
+    const add = (readScope: string) => run(runSource, ['add', 'tg-skip', '--connector', 'telegram_user', '--account', '5000000004',
+      '--domain', 'personal', '--read-scope', readScope]);
+    expect((await add('{"exclude":["-1001"],"attachments_skip_kinds":["Video"]}')).code).toBe(0);
+    // Another chat excluded later: the skip list stays, and the owner is told.
+    const again = await add('{"exclude":["-1001","-1002"]}');
+    expect(again).toMatchObject({ code: 0, out: expect.stringContaining('attachments_skip_kinds kept: video') });
+    expect(await scope()).toEqual({ exclude: ['-1001', '-1002'], attachments_skip_kinds: ['video'] });
+    // Through the gate too.
+    expect(await addSource(db.sql, { id: 'tg-skip', connector: 'telegram_user', accountRef: '5000000004', domain: 'personal',
+      defaultScope: null, readScope: { exclude: [] } }, 'owner:cli')).toEqual({ ok: true, created: false, was: 'active', keptSkipKinds: ['video'] });
+    expect(await scope()).toEqual({ exclude: [], attachments_skip_kinds: ['video'] });
+    // An empty list clears it.
+    expect((await add('{"exclude":[],"attachments_skip_kinds":[]}')).out).not.toContain('kept');
+    expect(await scope()).toEqual({ exclude: [], attachments_skip_kinds: [] });
+    // A full MIME type, a string, a number: refused with what to write, nothing changed.
+    for (const bad of ['["video/mp4"]', '"video"', '[3]', '["video", "audio/ogg"]']) {
+      const r = await add(`{"attachments_skip_kinds":${bad}}`);
+      expect(r).toMatchObject({ code: 64, out: expect.stringContaining('attachments_skip_kinds is a list of MIME top-level types, e.g. ["video", "audio"]') });
+    }
+    expect(await scope()).toEqual({ exclude: [], attachments_skip_kinds: [] });
+    await expect(addSource(db.sql, { id: 'tg-skip', connector: 'telegram_user', accountRef: '5000000004', domain: 'personal',
+      defaultScope: null, readScope: { attachments_skip_kinds: ['video/mp4'] } }, 'owner:cli')).rejects.toThrow();
+  });
+
   it('route set takes main, a project or mute (one route per conversation); clear removes it; pro and perso are refused (D-326)', async () => {
     await addProject(db.sql, { name: 'atlas', repo: 'test-org/atlas', domain: 'work', url: 'file:///nowhere', defaultBranch: 'main',
       template: { file: 'system/agents/pl-template.md', sha: '0'.repeat(64) } });

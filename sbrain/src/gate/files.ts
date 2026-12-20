@@ -6,25 +6,27 @@
 // drop-files, in this order:
 //   1. the kind is added to the source's `scope.attachments_skip_kinds` (idempotent) and committed: prepareAttachments
 //      reads the list per message, so a running connector downloads no more of the kind from here on;
-//   2. batch after batch (DROP_BATCH rows, one transaction each, so 100 000 rows never sit in memory or in one
-//      transaction): the source's `stored` rows of the kind are locked; each of their files is removed from
-//      <data dir>/files/<sha256> unless a stored row that is not being dropped (another source, or another kind) uses
-//      the same file; a file already gone is not an error; then the rows become `skipped_kind`, sha256 null, the name,
-//      MIME type, size and link kept, and the batch commits;
+//   2. batch after batch (the next DROP_BATCH stored rows of the kind, so 100 000 rows never sit in memory), file by
+//      file, one short transaction each: the file's lock is taken (lockFile, the one insertAttachments takes shared);
+//      the file is removed from <data dir>/files/<sha256> unless a stored row that is not being dropped (any source,
+//      any kind, or no MIME type) uses it; a file already gone is not an error; then every stored row of the source and
+//      kind with that file becomes `skipped_kind`, sha256 null, the name, MIME type, size and link kept, and it commits;
 //   3. one audit_log entry with the run's counts (no file names).
-// A crash between a file's removal and its batch's commit rolls the batch's row updates back: those rows still say
-// `stored`, their file is gone (attachmentPath and attachmentText check the file exists; memory_get and message_find
-// may show its path until then), and the next run finds them and finishes them. A finished run leaves no stored row of the kind on the source, so no row claims a file it
-// removed. A row a download in flight stored after step 1 (it read the list before) is found by the next run; pausing
-// the source first avoids that race.
+// A crash between a file's removal and its commit rolls the rows' update back: those rows still say `stored`, their
+// file is gone (attachmentPath and attachmentText check the file exists; memory_get and message_find may show its path
+// until then), and the next run finds them and finishes them. A finished run leaves no stored row of the kind on the
+// source, so no row claims a file it removed. A download in flight is harmless: a connector that read the list before
+// step 1 and stores a row of the kind is found by the next run; a connector of another source (or kind) that is about
+// to claim a file being removed either committed first (the file is kept) or finds it gone under the lock and rolls
+// back, and its next pass downloads it again (AttachmentFileGone). Stopping serve first avoids even that retry.
 
 import { rm, stat } from 'node:fs/promises';
-import { filePath, KIND_RE, skipKindsFromScope } from '../core/attachments.js';
+import { filePath, KIND_RE, lockFile, skipKindsFromScope } from '../core/attachments.js';
 import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { audit } from './gateway.js';
 
-/** Rows per batch (one transaction each). */
+/** Rows read per batch (each of their files is then handled in its own transaction). */
 export const DROP_BATCH = 500;
 
 export interface FilesLine {
@@ -101,9 +103,9 @@ export interface DropResult {
 export interface DropOptions {
   dataDir: string;
   actor: string;
-  /** Rows per batch (default DROP_BATCH). */
+  /** Rows read per batch (default DROP_BATCH). */
   batch?: number;
-  /** Tests: called after each file's removal, before its batch's rows are updated (a throw here is a crash). */
+  /** Tests: called after each file's removal, before its rows are updated (a throw here is a crash). */
   afterRemove?: (sha: string) => void | Promise<void>;
 }
 
@@ -140,48 +142,43 @@ export async function dropFiles(sql: Sql, sourceId: string, kind: string, o: Dro
   const added = await addSkipKind(sql, sourceId, kind);
   const r: DropResult = { added, rows: 0, removed: 0, missing: 0, kept: 0, bytes: 0 };
   const kept = new Set<string>();
-  const gone = new Set<string>(); // removed by this run: a later batch's row with the same file is not "missing"
   const limit = Math.max(1, o.batch ?? DROP_BATCH);
   for (;;) {
-    const n = await sql.begin(async (tx) => {
-      const rows = await tx<{ id: string; sha256: string }[]>`
-        SELECT id::text, sha256 FROM attachments
-        WHERE source_id = ${sourceId} AND status = 'stored' AND mime_kind(mime) = ${kind}
-        ORDER BY id LIMIT ${limit} FOR UPDATE`;
-      if (rows.length === 0) return 0;
-      const shas = [...new Set(rows.map((x) => x.sha256))];
-      // Still used by a stored row this run does not drop: another source, or another kind (or no MIME type).
-      const used = new Set((await tx<{ sha256: string }[]>`
-        SELECT DISTINCT sha256 FROM attachments
-        WHERE sha256 = ANY(${shas}::text[]) AND status = 'stored'
-          AND NOT (source_id = ${sourceId} AND mime_kind(mime) IS NOT DISTINCT FROM ${kind})`).map((x) => x.sha256));
-      let removed = 0, missing = 0, bytes = 0;
-      const mine: string[] = [];
-      for (const sha of shas) {
-        if (used.has(sha)) {
-          kept.add(sha);
-          continue;
+    // The next rows left (oldest first); only their files are held in memory.
+    const batch = await sql<{ sha256: string }[]>`
+      SELECT sha256 FROM attachments
+      WHERE source_id = ${sourceId} AND status = 'stored' AND mime_kind(mime) = ${kind}
+      ORDER BY id LIMIT ${limit}`;
+    if (batch.length === 0) break;
+    for (const sha of new Set(batch.map((x) => x.sha256))) {
+      // One short transaction per file, holding only that file's lock (lockFile): a connector inserting a row that
+      // claims the same file either committed before (its row is seen below, the file is kept) or waits and then finds
+      // the file gone (it rolls back and downloads again). Never two locks at once, so no deadlock with a connector.
+      const step = await sql.begin(async (tx) => {
+        await lockFile(tx, sha, 'exclusive');
+        // Still used by a stored row this run does not drop: another source, or another kind (or no MIME type).
+        const [used] = await tx`
+          SELECT 1 FROM attachments WHERE sha256 = ${sha} AND status = 'stored'
+            AND NOT (source_id = ${sourceId} AND mime_kind(mime) IS NOT DISTINCT FROM ${kind}) LIMIT 1`;
+        let size: number | null = null;
+        if (!used) {
+          size = await removeFile(filePath(o.dataDir, sha));
+          await o.afterRemove?.(sha);
         }
-        const size = await removeFile(filePath(o.dataDir, sha));
-        if (size !== null) {
-          removed++;
-          bytes += size;
-          mine.push(sha);
-        } else if (!gone.has(sha)) missing++;
-        await o.afterRemove?.(sha);
-      }
-      await tx`
-        UPDATE attachments SET status = 'skipped_kind', sha256 = NULL
-        WHERE id = ANY(${rows.map((x) => x.id)}::uuid[]) AND status = 'stored'`;
-      // Counted once the batch commits (a throw above leaves them uncounted, and the rows stored).
-      r.removed += removed;
-      r.missing += missing;
-      r.bytes += bytes;
-      for (const sha of mine) gone.add(sha);
-      return rows.length;
-    });
-    if (n === 0) break;
-    r.rows += n;
+        // Every row of the source and kind with this file, those a racing download committed since the batch included.
+        const rows = await tx`
+          UPDATE attachments SET status = 'skipped_kind', sha256 = NULL
+          WHERE sha256 = ${sha} AND source_id = ${sourceId} AND status = 'stored' AND mime_kind(mime) = ${kind}`;
+        return { used: Boolean(used), size, rows: rows.count };
+      });
+      // Counted once the step commits (a throw above leaves it uncounted, and its rows stored for the next run).
+      r.rows += step.rows;
+      if (step.used) kept.add(sha);
+      else if (step.size !== null) {
+        r.removed++;
+        r.bytes += step.size;
+      } else r.missing++;
+    }
   }
   r.kept = kept.size;
   await audit(sql, { actor: o.actor, event: 'source.drop_files',

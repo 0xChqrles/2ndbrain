@@ -56,7 +56,7 @@ Deployed at `main` after a backup and a passing restore test; serve is enabled a
   file of the owner's account, about 210 GB of video, under `<data dir>/files/`; the nightly backup copies files into
   its repository on the same disk, so the disk filled and PostgreSQL refused writes [R:owner's report and the server's
   logs, 2026-12-19]. The owner decided on 2026-12-20 to delete the videos from the server and stop downloading them
-  (they stay on Telegram). Built on branch `skip-videos`, not deployed: migration 0054, the per-source setting
+  (they stay on Telegram). Built on branch `skip-videos`, not deployed: migrations 0054 and 0055, the per-source setting
   `scope.attachments_skip_kinds` and `sbrain source files` / `sbrain source drop-files <id> --kind video --confirm`
   (dry run first; safe to run again). The same day the Knowledge conversation failed two questions with no reason while
   the Google plan's sign-in was lost (`agy_not_signed_in` in serve's log): it now says why and names `sudo sbrain agy

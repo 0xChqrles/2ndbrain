@@ -15,6 +15,7 @@
 import { parseArgs } from 'node:util';
 import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
+import { skipKindsProblem } from '../core/attachments.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
 import { dropFiles, dropFilesPlan, sourceFiles } from '../gate/files.js';
 import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
@@ -45,9 +46,10 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   them) and changes nothing. With --confirm it adds the kind to the source's attachments_skip_kinds, removes each file
   unless another source or kind still uses it, and marks the rows skipped_kind (name, type, size and link kept; the
   original stays on the provider). Safe to interrupt and run again: a second run finishes what the first left. It
-  works while serve runs; pausing the source first (no source has a pause of its own: sudo systemctl stop sbrain,
-  then start it again) avoids racing a download in flight, and a file stored in that gap is removed by running it
-  again (D-443).
+  works while serve runs, and a download in flight is harmless: a file of the kind stored in that gap is removed by
+  running it again, and a connector about to claim a file being removed reads its message again on its next pass.
+  Pausing the source first avoids that race (no source has a pause of its own: sudo systemctl stop sbrain, then
+  start it again) (D-443).
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
@@ -59,8 +61,10 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
-  by default) and {"attachments_skip_kinds": ["video", …]} the kinds of file never downloaded (none by default; the
-  row keeps the name, type, size and link, D-443); gmail {"query": "<a Gmail search>"} what the import reads (default: all mail but spam and trash, e.g.
+  by default) and {"attachments_skip_kinds": ["video", …]} the MIME top-level types never downloaded (none by
+  default; not "video/mp4"; the row keeps the name, type, size and link; a re-add whose --read-scope does not name
+  it keeps the list, [] clears it, D-443); gmail {"query": "<a Gmail search>"} what the import reads (default: all
+  mail but spam and trash, e.g.
   "after:2024/01/01"); google_calendar {"since": "<ISO date>"} how far back calendars are read (default: all).
   --activated-at: when sbrain starts reading the source (default: now for a new or revoked source, kept on a re-add).
   Messages from before it are history: absorbed into knowledge/, never triaged or answered (D-348).`;
@@ -196,6 +200,12 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       return 64;
     }
   }
+  // A skip list the connectors would ignore (a full MIME type, a string) is refused, never set as a no-op (D-443).
+  const skipProblem = skipKindsProblem(readScope);
+  if (skipProblem !== null) {
+    io.err(`--read-scope: ${skipProblem}`);
+    return 64;
+  }
   let activatedAt: Date | undefined;
   if (v['activated-at'] !== undefined) {
     activatedAt = new Date(v['activated-at']);
@@ -223,6 +233,9 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       ? ` The phone posts to serve's listener (SBRAIN_OWNTRACKS_LISTEN, deploy/README.md "Phone setup"); sbrain location today shows it.`
       : ` A running serve --connectors starts it within 30 s`
         + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`));
+  if (r.keptSkipKinds) {
+    io.out(`attachments_skip_kinds kept: ${r.keptSkipKinds.join(', ')} (not in --read-scope; "attachments_skip_kinds": [] clears it).`);
+  }
   return 0;
 }
 

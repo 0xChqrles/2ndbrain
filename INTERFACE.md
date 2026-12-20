@@ -165,7 +165,11 @@ token per reading). A halt or a pause refuses a question before any call and bet
 agy process, and serve's stop kills a reading still running. A forget drops every conversation at the next visit.
 With serve stopped (`sbrain cockpit web` alone) the page answers 503 and says so; a question typed into a page left
 open, or refused as stale or while an answer runs (409), is shown back. The live page has no people directory: that is
-prepared offline per snapshot with model calls.
+prepared offline per snapshot with model calls. A reading that fails says why in one sentence chosen by code (D-444),
+never the model call's raw error: the Google plan not signed in (agy's words in the error, or the agy poller's last
+reading of the lane after a refusal) says to run `sudo sbrain agy login` on the server; a quota or overload refusal,
+a silence, a stopped process, Google's failure, agy unable to run, an answer in the wrong form twice and an unknown
+failure each have their sentence. The failed question is put back in the field. No other vendor is tried (D-243).
 
 **Verified readings (issue #105, D-423, D-424, D-426).** `snapshotChat` (`knowledge/ask-web.ts`) mounts the conversation with the
 dated view of its snapshot (MEMORY §8.6). Each paragraph says how it is known: nothing for a fact, else “Déduction”,

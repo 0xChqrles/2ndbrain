@@ -321,6 +321,37 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       }
     }, 30_000); // two fresh databases and two full exports: ~3 s alone, past the 5 s default under the full suite's load
 
+    it('a cited message whose file the owner skipped by kind (skipped_kind, D-443) round-trips; raw rows and files stay behind', async () => {
+      const sql = db.sql;
+      const [raw] = await sql<{ id: string }[]>`
+        INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES ('sim', 'sim', 'skip-kind-1', '{}') RETURNING id`;
+      await sql`
+        INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, mime, size, sha256, status, original_link)
+        VALUES (${raw?.id ?? null}, 'sim', 0, 'sim:clip-1', 'holiday-clip.mp4', 'video/mp4', 123456789, NULL, 'skipped_kind',
+                'https://example.invalid/clip-1')`;
+      const [e] = await sql<{ id: string }[]>`
+        INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
+                            content_hash, origin)
+        VALUES (${raw?.id ?? null}, 'sim', 'synthetic', 'in', 'k:skip-kind-1', 1, now(), 'sim:runtime:1', 'Ada: the clip from the trip',
+                '\\x0102', 'external')
+        RETURNING id`;
+      await insert(sql, 'orch:capture', { author: 'pl:runtime', kind: 'fact', status: 'proposed', text: 'Ada sent a clip from the trip',
+        domain: 'synthetic', evidence: [{ event_id: e?.id ?? '', quote: 'the clip from the trip' }] });
+      const first = await exportMemory(sql);
+      const text = `${first.lines.join('\n')}\n`;
+      expect(text).toContain(e?.id ?? 'missing');
+      expect(text).not.toContain('holiday-clip.mp4'); // attachments are operational state, like raw rows (D-210)
+      expect(text).not.toContain('skipped_kind');
+      const fresh = await freshDb();
+      try {
+        await importMemory(fresh.sql, text);
+        expect(`${(await exportMemory(fresh.sql)).lines.join('\n')}\n`).toBe(text);
+        expect(await claimGraph(fresh.sql)).toEqual(await claimGraph(sql));
+      } finally {
+        await fresh.drop();
+      }
+    });
+
     it('export --out → import <dir> → export: the knowledge repository and every message round-trip (D-347)', async () => {
       const root = mkdtempSync(join(tmpdir(), 'sbrain-export-'));
       const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();

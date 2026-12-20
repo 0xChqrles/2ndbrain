@@ -2,12 +2,16 @@
 // into an AttachmentRef, downloads it here *before* opening the transaction that inserts the raw row, then inserts
 // the raw row and its attachment rows together, so a raw row never exists without its attachment rows.
 //
-// Outcomes: `stored` (bytes under <data dir>/files/<sha256>), `skipped_too_large` (only when the owner set a per-source
-// cap, `scope.attachments_max_bytes`; no cap by default since D-321), `failed` (no download URL, a download error).
+// Outcomes: `stored` (bytes under <data dir>/files/<sha256>), `skipped_kind` (the file's MIME top-level type is in the
+// source's `scope.attachments_skip_kinds`, set by the owner; none by default, D-443), `skipped_too_large` (only when the
+// owner set a per-source cap, `scope.attachments_max_bytes`; no cap by default since D-321), `failed` (no download URL, a
+// download error).
 
 import { z } from 'zod';
-import { exists, filePath, putFile } from '../core/attachments.js';
+import { exists, filePath, mimeKind, putFile, skipKindsFromScope, type AttachmentStatus } from '../core/attachments.js';
 import type { Db } from '../core/db.js';
+
+export type { AttachmentStatus } from '../core/attachments.js';
 
 export interface AttachmentRef {
   /** The provider's id for the file, stable across messages (Slack `F…`, Telegram `doc:<id>` / `photo:<id>`). */
@@ -21,8 +25,6 @@ export interface AttachmentRef {
   /** Downloads the file (at most `maxBytes`, Infinity unless the owner set a cap); null when the provider gives no way to. */
   fetch: ((maxBytes: number) => Promise<Uint8Array>) | null;
 }
-
-export type AttachmentStatus = 'stored' | 'skipped_too_large' | 'failed';
 
 export interface PreparedAttachment {
   fileKey: string;
@@ -49,15 +51,29 @@ export function maxBytesFromScope(scope: unknown): number {
   return (r.success ? r.data.attachments_max_bytes : undefined) ?? Number.POSITIVE_INFINITY;
 }
 
+/** The kinds the source's owner chose never to download (D-443), read now: a change applies to the next message. */
+async function skipKinds(sql: Db, sourceId: string): Promise<ReadonlySet<string>> {
+  const [row] = await sql<{ scope: unknown }[]>`SELECT scope FROM sources WHERE id = ${sourceId}`;
+  return new Set(skipKindsFromScope(row?.scope));
+}
+
 /**
- * Downloads and stores each file (never throws for one file: a failure is recorded as `failed`). A file this source
- * already stored under the same provider id is reused without downloading it again.
+ * Downloads and stores each file (never throws for one file: a failure is recorded as `failed`). A file whose kind the
+ * owner skips on this source is `skipped_kind`, before anything else: never downloaded, never reused (D-443). A file
+ * this source already stored under the same provider id is reused without downloading it again.
  */
 export async function prepareAttachments(sql: Db, sourceId: string, refs: readonly AttachmentRef[], opts: AttachmentOptions)
   : Promise<PreparedAttachment[]> {
   const out: PreparedAttachment[] = [];
+  // Read per call, not at the connector's start: `sbrain source drop-files` adds a kind while serve runs.
+  const skipped = refs.length === 0 ? new Set<string>() : await skipKinds(sql, sourceId);
   for (const ref of refs) {
     const base = { fileKey: ref.fileKey, name: ref.name, mime: ref.mime, size: ref.size, link: ref.link };
+    const kind = mimeKind(ref.mime);
+    if (kind !== null && skipped.has(kind)) {
+      out.push({ ...base, status: 'skipped_kind', sha256: null });
+      continue;
+    }
     const [seen] = await sql<{ sha256: string; size: string | null }[]>`
       SELECT sha256, size::text AS size FROM attachments
       WHERE source_id = ${sourceId} AND file_key = ${ref.fileKey} AND status = 'stored'

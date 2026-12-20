@@ -15,6 +15,7 @@
 import { activeJournal, experienceBlock, experiences, localDate } from './day.js';
 import { profileAliases, profileSpellings } from '../harness/knowledge.js';
 import { compactEvidence } from './knowledge.js';
+import { absentFileNote } from '../core/attachments.js';
 import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
 import { cueTerms, situationAt, type Situation, type StateRecord } from '../gate/state.js';
@@ -307,7 +308,7 @@ export function latestLine(m: FoundMessage, clock: Intl.DateTimeFormat): string 
   const where = [m.source, m.conversation.title ?? m.conversation.type ?? '', m.thread_size > 1 ? `thread of ${m.thread_size}` : '']
     .filter(Boolean).join(' · ');
   const who = m.profile ? `${m.author ?? 'unknown'} (${m.profile})` : m.author ?? 'unknown';
-  const files = m.attachments.map((a) => `${a.name ?? a.id} (${[a.mime, a.path ?? a.status].filter(Boolean).join(', ')})`);
+  const files = m.attachments.map((a) => `${a.name ?? a.id} (${[a.mime, a.path ?? absentFileNote(a.status)].filter(Boolean).join(', ')})`);
   return [`- [event ${m.id}] ${clock.format(new Date(m.at))} · ${where} · ${who}: ${m.text.trim().replace(/\n/g, '\n  ')}`,
     ...(files.length ? [`  files: ${files.join('; ')}`] : [])].join('\n');
 }

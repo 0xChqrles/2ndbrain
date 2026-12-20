@@ -282,6 +282,41 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(again.map((r) => r['sha256'])).toEqual([stored?.sha256, stored?.sha256]);
   });
 
+  it("a kind the owner skips is recorded, never downloaded; a re-sweep or an edit downloads nothing and adds no duplicate (D-443)", async () => {
+    await db.sql`
+      INSERT INTO sources (id, connector, account_ref, domain, directions, scope, status, authorized_by)
+      VALUES ('tg-skip', 'telegram_user', ${OWNER}, 'synthetic', ARRAY['in'], ${db.sql.json({ attachments_skip_kinds: ['video'] })}, 'active', 'seed')
+      ON CONFLICT (id) DO NOTHING`;
+    const src = await loadTelegramSource(db.sql, 'tg-skip', OWNER, dataDir);
+    const fetched: string[] = [];
+    const ref = (fileKey: string, mime: string | null, size: number) => ({ fileKey, name: `${fileKey.replace(':', '-')}.bin`, mime, size,
+      link: 'https://t.me/c/1700000001/4243', fetch: async () => { fetched.push(fileKey); return Buffer.from(`bytes of ${fileKey}`); } });
+    const video = ref('doc:7100000000000000001', 'video/mp4', 2_000_000_000);
+    const note = ref('doc:7100000000000000002', 'text/plain', 16);
+    const bare = ref('doc:7100000000000000003', null, 16);
+    const rows = async () => db.sql<{ file_key: string; status: string; sha256: string | null; name: string; mime: string | null;
+      size: string; original_link: string }[]>`
+      SELECT file_key, status, sha256, name, mime, size::text AS size, original_link FROM attachments WHERE source_id = 'tg-skip'
+      ORDER BY created_at, ordinal`;
+    expect(await storeItems(db.sql, src, [item('supergroup-forwarded-doc', {}, [video, note, bare])], 'history')).toMatchObject({ stored: 1 });
+    expect(fetched).toEqual(['doc:7100000000000000002', 'doc:7100000000000000003']);
+    expect((await rows()).map((r) => [r.file_key, r.status, r.sha256 === null])).toEqual([
+      ['doc:7100000000000000001', 'skipped_kind', true], ['doc:7100000000000000002', 'stored', false],
+      ['doc:7100000000000000003', 'stored', false]]);
+    expect((await rows())[0]).toMatchObject({ name: 'doc-7100000000000000001.bin', mime: 'video/mp4', size: '2000000000',
+      original_link: 'https://t.me/c/1700000001/4243' });
+    // The history sweep again and the live update: no download, no duplicate row, no failure.
+    expect(await storeItems(db.sql, src, [item('supergroup-forwarded-doc', {}, [video, note, bare])], 'history'))
+      .toMatchObject({ stored: 0, duplicates: 1 });
+    expect(await storeItems(db.sql, src, [item('supergroup-forwarded-doc', {}, [video, note, bare])], 'live'))
+      .toMatchObject({ stored: 0, duplicates: 1 });
+    expect(await rows()).toHaveLength(3);
+    // An edited version: its own rows, the video skipped again, the others reused.
+    await storeItems(db.sql, src, [item('supergroup-forwarded-doc', { editDate: 1796115900 }, [video, note, bare])], 'live');
+    expect((await rows()).slice(3).map((r) => r.status)).toEqual(['skipped_kind', 'stored', 'stored']);
+    expect(fetched).toHaveLength(2);
+  });
+
   it('getDifference: the first run records the state, later runs resume from it page by page', async () => {
     const f = new FakeTelegram();
     expect(await sweepDifference(db.sql, SRC, f)).toMatchObject({ stored: 0, pages: 0 });

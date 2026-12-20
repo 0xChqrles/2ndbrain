@@ -78,6 +78,12 @@ function showTurn(turn: Turn, last: boolean) {
     status?.trace && (turn.answer || turn.failed) ? traceView(status.trace) : ''}</section>`;
 }
 
+/** The latest question when its reading failed: back in the field, so asking it again needs no retyping (D-444). */
+function retry(chat: Chat): string | null {
+  const turn = chat.turns.at(-1);
+  return turn?.failed ? turn.question : null;
+}
+
 /** Whether the latest reading can be checked against one expected record (its trace is there). */
 function checkable(turn: Turn | undefined): boolean {
   return !!turn?.progress?.trace && !!(turn.answer || turn.failed);
@@ -137,7 +143,7 @@ export function previewChat(respond: Respond, explain?: (trace: ReaderTrace, id:
         ${chat.turns.map((t, i) => showTurn(t, i === chat.turns.length - 1)).join('')}
         ${note ? `<p role="status">${esc(note)}</p>` : ''}
         ${busy && draft === null ? '' : start + `<label for="question">Your question</label>
-        <textarea required id="question" name="question" rows="3" placeholder="What changed since last year?">${esc(draft ?? '')}</textarea>
+        <textarea required id="question" name="question" rows="3" placeholder="What changed since last year?">${esc(draft ?? retry(chat) ?? '')}</textarea>
         <details><summary>Search options</summary>
           <label for="keywords">Words to look for in the messages (optional)</label>
           <input type="search" name="keywords" id="keywords" placeholder="A first name, a place…">

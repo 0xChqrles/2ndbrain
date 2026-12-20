@@ -6,6 +6,8 @@
 //   sbrain source list
 //   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
 //   sbrain source slack titles                                         names the Slack conversations (D-430)
+//   sbrain source files <id>                                           its attachment rows by kind and status (D-443)
+//   sbrain source drop-files <id> --kind <kind> [--confirm]            removes the stored files of a kind (D-443)
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
 //   sbrain route clear <conversation>                                  back to the source's default, unmuted
 //   sbrain route list
@@ -14,6 +16,7 @@ import { parseArgs } from 'node:util';
 import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
+import { dropFiles, dropFilesPlan, sourceFiles } from '../gate/files.js';
 import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
 import { withNameLookups } from '../conn/slack/connector.js';
 import { conversationName } from '../conn/slack/ingest.js';
@@ -28,11 +31,23 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
        sbrain source list
        sbrain source note <id> [<text> | --clear]
        sbrain source slack titles
+       sbrain source files <id>
+       sbrain source drop-files <id> --kind <kind> [--confirm]
   note: what you want the agents reading the source to know about it, in your words (who else used the account, what
   to take with a grain of salt); without <text> it prints the note, --clear removes it (D-372).
   slack titles: names every Slack conversation you are in (#channel, or the people of a DM) on its conversation
   entity, from one users.conversations pass with the slack-user-token credential. Run it again at will: nothing
   changes twice, and a conversation's route is kept (D-430).
+  files: the source's attachment rows by kind (the MIME top-level type: video, audio, image, application…) and status
+  (stored, skipped_kind, skipped_too_large, failed), with their count, distinct files and bytes (D-443).
+  drop-files: removes the source's stored files of one kind from the data dir and stops downloading that kind. Without
+  --confirm it prints what it would delete (rows, files, bytes, and the files kept because another row still uses
+  them) and changes nothing. With --confirm it adds the kind to the source's attachments_skip_kinds, removes each file
+  unless another source or kind still uses it, and marks the rows skipped_kind (name, type, size and link kept; the
+  original stays on the provider). Safe to interrupt and run again: a second run finishes what the first left. It
+  works while serve runs; pausing the source first (no source has a pause of its own: sudo systemctl stop sbrain,
+  then start it again) avoids racing a download in flight, and a file stored in that gap is removed by running it
+  again (D-443).
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
@@ -44,7 +59,8 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
-  by default); gmail {"query": "<a Gmail search>"} what the import reads (default: all mail but spam and trash, e.g.
+  by default) and {"attachments_skip_kinds": ["video", …]} the kinds of file never downloaded (none by default; the
+  row keeps the name, type, size and link, D-443); gmail {"query": "<a Gmail search>"} what the import reads (default: all mail but spam and trash, e.g.
   "after:2024/01/01"); google_calendar {"since": "<ISO date>"} how far back calendars are read (default: all).
   --activated-at: when sbrain starts reading the source (default: now for a new or revoked source, kept on a re-add).
   Messages from before it are history: absorbed into knowledge/, never triaged or answered (D-348).`;
@@ -67,8 +83,12 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
     /** The address of a Google sign-in label, or null when there is none (D-364). */
     googleSignIn?: (label: string) => Promise<string | null>;
     /** The Slack Web API on the instance's user token (`source slack titles`). */
-    slackWeb?: () => Promise<SlackWebApi> } = {}): Promise<number> {
+    slackWeb?: () => Promise<SlackWebApi>;
+    /** The instance's data dir, where attachment files live (`source drop-files`). */
+    dataDir?: string } = {}): Promise<number> {
   const [sub, ...rest] = argv;
+  if (sub === 'files') return files(sql, rest, io);
+  if (sub === 'drop-files') return dropFilesCommand(sql, rest, io, opts.dataDir);
   if (sub === 'slack') {
     if (rest.length !== 1 || rest[0] !== 'titles' || !opts.slackWeb) {
       io.err(SOURCE_USAGE);
@@ -229,6 +249,76 @@ export async function slackTitles(sql: Sql, web: SlackWebApi)
     }
   }
   return { conversations, unnamed, ...(await upsertConversationTitles(sql, rows)) };
+}
+
+/** Bytes for a person: 1.5 GB, 120 MB, 900 B (decimal units). */
+export function fmtBytes(n: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n, u = 0;
+  while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
+  return u === 0 ? `${n} B` : `${v.toFixed(v < 10 ? 2 : 1)} ${units[u]}`;
+}
+
+/** `sbrain source files <id>` (D-443). */
+async function files(sql: Sql, rest: readonly string[], io: Io): Promise<number> {
+  const [id, ...extra] = rest;
+  if (!id || extra.length > 0) {
+    io.err(SOURCE_USAGE);
+    return 64;
+  }
+  const lines = await sourceFiles(sql, id);
+  if (lines === null) {
+    io.err(`no source ${id}`);
+    return 1;
+  }
+  for (const l of lines) {
+    io.out(`${(l.kind ?? '(no type)').padEnd(12)} ${l.status.padEnd(17)} ${String(l.rows).padStart(7)} rows`
+      + `${l.status === 'stored' ? ` ${String(l.files).padStart(7)} files` : ''}  ${fmtBytes(l.bytes)}`);
+  }
+  if (lines.length === 0) io.out(`${id}: no attachments`);
+  return 0;
+}
+
+/** `sbrain source drop-files <id> --kind <kind> [--confirm]` (D-443): a dry run without --confirm, like forget. */
+async function dropFilesCommand(sql: Sql, rest: readonly string[], io: Io, dataDir: string | undefined): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: [...rest], allowPositionals: true, strict: true,
+      options: { kind: { type: 'string' }, confirm: { type: 'boolean' } } });
+  } catch (e) {
+    io.err(`${(e as Error).message}\n${SOURCE_USAGE}`);
+    return 64;
+  }
+  const { values: v, positionals } = parsed;
+  const id = positionals[0];
+  const kind = v.kind?.trim().toLowerCase();
+  if (positionals.length !== 1 || !id || !kind) {
+    io.err(SOURCE_USAGE);
+    return 64;
+  }
+  const said = (e: 'no_source' | 'bad_kind'): number => {
+    io.err(e === 'no_source' ? `no source ${id}` : `--kind is a MIME top-level type, e.g. video or audio (not ${kind})`);
+    return e === 'no_source' ? 1 : 64;
+  };
+  if (!v.confirm) {
+    const p = await dropFilesPlan(sql, id, kind);
+    if (typeof p === 'string') return said(p);
+    io.out(`drop-files ${id} --kind ${kind} would delete ${p.files - p.kept} file(s), ${fmtBytes(p.bytes)}, of ${p.rows} stored `
+      + `row(s) (${p.files} distinct file(s); ${p.kept} kept because another row still uses them); the rows become skipped_kind`
+      + ` and ${p.skipped ? `${kind} stays` : `${kind} is added`} to the source's attachments_skip_kinds.`);
+    io.out('Nothing changed. Run again with --confirm (pausing the source first avoids racing a download in flight).');
+    return 64;
+  }
+  if (!dataDir) {
+    io.err('no data dir configured: the files cannot be found');
+    return 78;
+  }
+  const r = await dropFiles(sql, id, kind, { dataDir, actor: 'owner:cli' });
+  if (typeof r === 'string') return said(r);
+  io.out(`drop-files ${id} --kind ${kind}: ${r.rows} row(s) marked skipped_kind; ${r.removed} file(s) removed (${fmtBytes(r.bytes)}), `
+    + `${r.missing} already gone, ${r.kept} kept because another row still uses them; ${kind} `
+    + `${r.added ? 'added to' : 'already in'} the source's attachments_skip_kinds.`);
+  return 0;
 }
 
 /** Validates the CLI's strings into an AddSourceInput, or returns what is wrong. */

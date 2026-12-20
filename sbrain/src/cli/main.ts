@@ -114,6 +114,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             events are triaged; scope project:<name> (default: main). gmail and google_calendar:
                             --account is the sign-in's label; owntracks: the phone's <user>/<device> (D-385).
                             source list: every source; source slack titles: names the Slack conversations (D-430)
+           source files <id>   its attachment rows by kind (video, audio…) and status: rows, files, bytes (D-443)
+           source drop-files <id> --kind <kind> [--confirm]   remove the source's stored files of a kind and stop
+                            downloading it (the rows become skipped_kind); without --confirm it prints what it would
+                            delete; safe to run again; stop serve first to avoid racing a download in flight (D-443)
            google login <label> [--mail-readonly] [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
                             (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
                             opened on any browser, the redirect caught on 127.0.0.1:<port> (8793; an SSH tunnel) or its
@@ -700,7 +704,7 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       const { fetchSlackWebApi } = await import('../conn/slack/web.js');
       return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg) });
     };
-    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn, slackWeb }) : runRoute(argv, sql, io));
+    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn, slackWeb, dataDir: cfg.dataDir }) : runRoute(argv, sql, io));
   } finally {
     await sql.end();
   }

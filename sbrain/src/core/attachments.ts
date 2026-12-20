@@ -12,6 +12,42 @@ import { sha256 } from './hash.js';
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 
+/** What an attachment row's status can be (migrations 0004, 0054). Only `stored` has a file. */
+export const ATTACHMENT_STATUSES = ['stored', 'skipped_too_large', 'skipped_kind', 'failed'] as const;
+export type AttachmentStatus = (typeof ATTACHMENT_STATUSES)[number];
+
+/** A kind the owner can skip (D-443): a MIME top-level type, lower-case ("video", "audio", "image", "application"). */
+export const KIND_RE = /^[a-z][a-z0-9.+-]{0,63}$/;
+
+/**
+ * A MIME type's top-level type, lower-case ("Video/MP4" → "video"); null for no type or an empty one, which is never
+ * skipped by kind. The same rule as SQL `mime_kind` (migration 0054).
+ */
+export function mimeKind(mime: string | null | undefined): string | null {
+  if (mime === null || mime === undefined) return null;
+  const k = (mime.split('/')[0] ?? '').replace(/^ +| +$/g, '').toLowerCase();
+  return k === '' ? null : k;
+}
+
+/**
+ * `sources.scope.attachments_skip_kinds` (D-443): the kinds the owner chose never to download, lower-cased; none when
+ * the key is absent or not a list (off by default). Entries that are not kinds are ignored.
+ */
+export function skipKindsFromScope(scope: unknown): string[] {
+  const v = scope !== null && typeof scope === 'object' && !Array.isArray(scope)
+    ? (scope as Record<string, unknown>)['attachments_skip_kinds'] : undefined;
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.flatMap((k) => (typeof k === 'string' && KIND_RE.test(k.trim().toLowerCase()) ? [k.trim().toLowerCase()] : [])))];
+}
+
+/**
+ * Where a reader shows why an attachment has no file: the status as stored, except `skipped_kind`, said in words (the
+ * owner's setting, D-443), so an agent does not take it for a failure.
+ */
+export function absentFileNote(status: string): string {
+  return status === 'skipped_kind' ? "not downloaded: the owner's setting skips this kind of file" : status;
+}
+
 export function filePath(dataDir: string, sha: string): string {
   if (!SHA_RE.test(sha)) throw new Error('invalid sha256');
   return join(dataDir, 'files', sha);

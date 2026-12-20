@@ -356,6 +356,23 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
     expect(rows.every((r) => r.status === 'stored' && r.mime === 'image/png' && r.sha256 === rows[0]?.sha256)).toBe(true);
   });
 
+  it('a kind the owner skips is recorded with its name and type, never stored (D-443)', async () => {
+    await db.sql`UPDATE sources SET scope = ${db.sql.json({ attachments_skip_kinds: ['video'] })} WHERE id = 'bear'`;
+    try {
+      const withClip = JSON.stringify({ type: 'note', note: wireNote({ ...meta(ID2, { attachments: ['clip.mov', 'scan.png'] }), content: 'y' }, NOW),
+        files: [{ filename: 'clip.mov', size: 5, base64: Buffer.from('MOOV!').toString('base64') },
+          { filename: 'scan.png', size: 4, base64: Buffer.from('PNG!').toString('base64') }] });
+      expect(await ingest(batch(withClip))).toMatchObject({ stored: 1, files: 2 });
+      const rows = await db.sql<{ name: string; status: string; sha256: string | null; mime: string | null; size: string }[]>`
+        SELECT a.name, a.status, a.sha256, a.mime, a.size::text AS size FROM attachments a JOIN raw_inbound r ON r.id = a.raw_id
+        WHERE a.source_id = 'bear' AND r.payload->'note'->>'id' = ${ID2} ORDER BY a.ordinal`;
+      expect(rows.map((r) => [r.name, r.status, r.mime, r.size, r.sha256 === null])).toEqual([
+        ['clip.mov', 'skipped_kind', 'video/quicktime', '5', true], ['scan.png', 'stored', 'image/png', '4', false]]);
+    } finally {
+      await db.sql`UPDATE sources SET scope = '{}' WHERE id = 'bear'`;
+    }
+  });
+
   it('the CLI reads stdin and answers one JSON line; a malformed batch is refused', async () => {
     const out: string[] = [];
     const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(l) };

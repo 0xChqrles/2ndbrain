@@ -143,6 +143,18 @@ export interface AgyOutcome {
   durationMs: number;
 }
 
+/** agy's own text for a home that is not signed in, or whose sign-in lapsed (`agy usage`, `agy -p`). */
+export const AGY_SIGNED_OUT_RE = /sign in|authenticat|log in|logged in|credentials are expired/i;
+
+/**
+ * True when a step failed because the gemini-plan lane is not signed in (agy's own words in the StepError): the owner's
+ * fix is `sudo sbrain agy login` on the server, which the Knowledge conversation says (D-444).
+ */
+export function agyNotSignedIn(err: unknown): boolean {
+  return err instanceof StepError && (err.code === 'shed' || err.code === 'engine' || err.code === 'upstream')
+    && AGY_SIGNED_OUT_RE.test(err.message);
+}
+
 /** agy's own text for a refused lane: not signed in, or the plan's quota (D-293 `shed`). */
 const AGY_SHED = /authenticat|sign in|log in|logged in|credentials are expired|quota|limit|exhausted|RESOURCE_EXHAUSTED|\b429\b|not eligible/i;
 const AGY_BAD_MODEL = /invalid model selection|not recognized as a known model/i;

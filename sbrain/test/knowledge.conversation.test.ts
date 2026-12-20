@@ -17,6 +17,8 @@ import { CSP, createWebServer } from '../src/cockpit/web/server.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { audit, type GateDeps } from '../src/gate/gateway.js';
 import type { ArchiveCall } from '../src/orch/archive-input.js';
+import { agyFailure } from '../src/runner/agy.js';
+import { StepError } from '../src/runner/engine.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 interface Res { status: number; headers: Record<string, string | string[] | undefined>; body: string }
@@ -35,7 +37,10 @@ describe.skipIf(!TEST_DB_URL)('the Knowledge conversation in the cockpit (live d
   /** Every model call's excerpts; the scripted answer cites the first excerpt that mentions the train. */
   const calls: Seen[] = [];
   let lane = true;
+  /** When set, the model call fails with it (D-444). */
+  let failure: unknown = null;
   const answer: ArchiveCall = async (page) => {
+    if (failure !== null) throw failure;
     const excerpts = (page.input as { excerpts: Seen }).excerpts;
     calls.push(excerpts);
     const hit = excerpts.find((e) => /train/i.test(e[2]));
@@ -181,6 +186,47 @@ describe.skipIf(!TEST_DB_URL)('the Knowledge conversation in the cockpit (live d
       expect(stale.body).toContain('Une question à garder</textarea>');
       expect(stale.body).toContain('Your text is kept below.');
     } finally {
+      await c.stop();
+    }
+  });
+
+  it('a failed reading says why in one sentence, names the fix when the Google plan is not signed in, and keeps the question (D-444)', async () => {
+    const c = await cockpit({ ask: true });
+    try {
+      /** The latest turn only: earlier turns stay on the page. */
+      const latest = (page: string): string => page.slice(page.indexOf('id="latest"'), page.indexOf('</section>', page.indexOf('id="latest"')));
+      // agy's own words in the step error.
+      failure = agyFailure('Error: You are not signed in. Please sign in to continue.');
+      const page = await c.ask('Une idée de cadeau pour Ada, 100 € au plus ?');
+      expect(latest(page)).toContain('The Google plan is not signed in on this server, so Gemini could not read the question: run sudo sbrain agy login on the server, then ask it again.');
+      expect(page).not.toContain('The answer failed.');
+      expect(page).not.toContain('Please sign in to continue'); // the raw error is never shown
+      // The question is back in the field, escaped: asking again needs no retyping.
+      expect(page).toContain('Une idée de cadeau pour Ada, 100 € au plus ?</textarea>');
+      // An error that does not say it: its own sentence, unless the agy poller's last reading of the lane is "not signed in".
+      failure = new StepError('engine', 'agy: exit 1, no result');
+      expect(latest(await c.ask('Et pour Grace ?'))).toContain('agy could not run this reading on the server: sudo sbrain agy status says why.');
+      await db.sql`
+        INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, representative, observed_at)
+        VALUES ('gemini-plan', 'default', 'google', 'overall', 'rejected', NULL, NULL, false, now())`;
+      expect(latest(await c.ask('Et pour Grace, alors ?'))).toContain('run sudo sbrain agy login on the server');
+      // Not a refusal of the lane (a timeout): the reading of the lane is not used.
+      failure = new StepError('timeout', 'agy: timed out');
+      expect(latest(await c.ask('Encore une ?'))).toContain('Gemini stopped answering and the reading was given up after a long silence');
+      await db.sql`DELETE FROM plan_windows WHERE lane = 'gemini-plan'`;
+      failure = agyFailure('RESOURCE_EXHAUSTED: quota exceeded');
+      expect(latest(await c.ask('Et une autre ?'))).toContain('The Google plan refused this reading (its quota is used up, or Google is overloaded)');
+      failure = new Error('something odd');
+      const odd = await c.ask('La dernière ?');
+      expect(latest(odd)).toContain('for a reason the page does not know');
+      expect(odd).not.toContain('something odd');
+      // Once it works again the field is empty and the answer shows.
+      failure = null;
+      const ok = await c.ask('Quand part le train ?');
+      expect(latest(ok)).toContain('Selon la mémoire');
+      expect(ok).toContain('placeholder="What changed since last year?"></textarea>');
+    } finally {
+      failure = null;
       await c.stop();
     }
   });

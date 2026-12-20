@@ -23,7 +23,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
   // Connectors (§7.2): raw rows, their files (D-128) and their own cursors. `cli/eval/`, here and below: the state
   // comparison stores its synthetic worlds in its scratch database (cli/eval/state.ts, D-425).
-  raw_inbound: ['conn/', 'cli/eval/'], source_cursors: ['conn/', 'cli/eval/'], attachments: 'conn/',
+  // `sbrain source drop-files` (gate/files.ts, D-443) turns a source's stored rows of one kind into `skipped_kind`.
+  raw_inbound: ['conn/', 'cli/eval/'], source_cursors: ['conn/', 'cli/eval/'], attachments: ['conn/', 'gate/files.ts'],
   // The notifier decides and inserts (orch); the cockpit writes only the delivery fields (docs/m0-runtime.md).
   notifications: ['orch/', 'cockpit/'],
   // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.

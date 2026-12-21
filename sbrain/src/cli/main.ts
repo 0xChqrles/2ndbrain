@@ -118,6 +118,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            source drop-files <id> --kind <kind> [--confirm]   remove the source's stored files of a kind and stop
                             downloading it (the rows become skipped_kind); without --confirm it prints what it would
                             delete; safe to run again; works while serve runs (stopping it first avoids racing a download in flight) (D-443)
+           source drop-files <id> --chat <chat id> [--confirm]   the same for the stored files of one Telegram chat,
+                            whatever their kind: the chat is added to the source's exclude (no longer read once serve
+                            restarts) and the rows become dropped; its messages are kept (D-445)
            google login <label> [--mail-readonly] [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
                             (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
                             opened on any browser, the redirect caught on 127.0.0.1:<port> (8793; an SSH tunnel) or its

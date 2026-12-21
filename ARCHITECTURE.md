@@ -574,6 +574,11 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
   the list (`[]` clears it), and `source add` refuses a list the connectors would ignore (`"video/mp4"`, a string).
   Bear rows stored before D-443 got their video and audio type from migration 0055. Like `attachments_max_bytes`, an
   owner-set ingestion setting, not a cap on agents.
+  `sbrain source drop-files <id> --chat <chat id> [--confirm]` (D-445, a `telegram_user` source) does the same for the
+  stored files on one chat's messages, whatever their kind (raw rows whose external id starts with `<chat id>:`): the
+  chat is added to the source's `exclude` (read when the connector starts, so serve is restarted), a file another chat,
+  kind or source still stores is kept, and the rows take the status `dropped` (migration 0056), which readers say in
+  words. The chat's messages already stored are kept.
   Telegram history pages are stored individually (D-396). A provider flood wait suspends the current page
   until Telegram allows the next read or the connector stops. A short page may reflect filtering. Only an
   empty page, the lower message bound or the configured start completes the chat and advances its cursor.

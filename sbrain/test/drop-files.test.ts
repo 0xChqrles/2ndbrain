@@ -7,9 +7,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AttachmentFileGone, filePath, putFile } from '../src/core/attachments.js';
+import { absentFileNote, AttachmentFileGone, filePath, putFile } from '../src/core/attachments.js';
 import { insertAttachments, prepareAttachments, type AttachmentRef } from '../src/conn/attachments.js';
 import type { Db } from '../src/core/db.js';
+import { sha256 } from '../src/core/hash.js';
 import { runSource } from '../src/cli/source.js';
 import { dropFiles, dropFilesPlan, sourceFiles } from '../src/gate/files.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -282,5 +283,129 @@ describe.skipIf(!TEST_DB_URL)('drop-files racing a connector, and older Bear row
     expect((await rowsOf('tg-a')).find((x) => x.file_key === 'doc:9')?.mime).toBeNull();
     expect(await dropFiles(db.sql, 'bear', 'video', { dataDir, actor: 'owner:cli' })).toMatchObject({ rows: 1, removed: 1 });
     expect((await rowsOf('bear')).map((x) => x.status)).toEqual(['skipped_kind', 'stored', 'stored']);
+  });
+});
+
+describe.skipIf(!TEST_DB_URL)('drop-files --chat: one Telegram chat (D-445, live database)', () => {
+  let db: FreshDb;
+  let dataDir: string;
+  let n = 0;
+  const BOOKS = '-1001700000009';
+  const OTHER = '-1001700000010';
+
+  /** One raw row of `chat` (external id `<chat>:<n>`) with these stored files. */
+  async function message(source: string, chat: string, files: { key: string; mime: string; bytes: string }[]) {
+    const [raw] = await db.sql<{ id: string }[]>`
+      INSERT INTO raw_inbound (source_id, account, external_id, payload)
+      VALUES (${source}, 'acct', ${`${chat}:${++n}`}, '{}') RETURNING id`;
+    for (const [i, f] of files.entries()) {
+      await db.sql`
+        INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, mime, size, sha256, status, original_link)
+        VALUES (${raw?.id ?? null}, ${source}, ${i}, ${f.key}, ${`${f.key}.bin`}, ${f.mime}, ${Buffer.byteLength(f.bytes)},
+                ${await putFile(dataDir, Buffer.from(f.bytes))}, 'stored', ${`https://t.me/c/1700000009/${n}`})`;
+    }
+  }
+  const io = () => {
+    const out: string[] = [];
+    return { out, io: { out: (l: string) => out.push(l), err: (l: string) => out.push(l) } };
+  };
+  const rows = () => db.sql<{ file_key: string; status: string; sha256: string | null; name: string; mime: string; size: string }[]>`
+    SELECT file_key, status, sha256, name, mime, size::text AS size FROM attachments ORDER BY file_key, created_at`;
+  const scope = async (id: string) => (await db.sql<{ scope: Record<string, unknown> }[]>`SELECT scope FROM sources WHERE id = ${id}`)[0]?.scope;
+  const has = (bytes: string) => existsSync(filePath(dataDir, sha256(Buffer.from(bytes)).toString('hex')));
+
+  beforeAll(async () => {
+    db = await freshDb();
+    dataDir = mkdtempSync(join(tmpdir(), 'sbrain-dropchat-'));
+    await db.sql`
+      INSERT INTO sources (id, connector, account_ref, domain, directions, scope, status, authorized_by) VALUES
+        ('tg-test', 'telegram_user', '5000000001', 'synthetic', ARRAY['in'],
+         ${db.sql.json({ exclude: ['-1001'], attachments_skip_kinds: ['video'] })}, 'active', 'seed'),
+        ('slack-test', 'slack', 'T0SYNTH01/U0OWNER01', 'synthetic', ARRAY['in'], '{}', 'active', 'seed')`;
+    // The book chat: two books (one posted twice), a cover, a book another chat also holds, a book the Slack source
+    // also holds. Another chat: its own file and the shared book. A chat whose id only starts like the book chat's.
+    await message('tg-test', BOOKS, [{ key: 'doc:b1', mime: 'application/epub+zip', bytes: 'book one' }, { key: 'photo:c1', mime: 'image/jpeg', bytes: 'a cover' }]);
+    await message('tg-test', BOOKS, [{ key: 'doc:b1', mime: 'application/epub+zip', bytes: 'book one' }]);
+    await message('tg-test', BOOKS, [{ key: 'doc:b2', mime: 'application/epub+zip', bytes: 'book two' }, { key: 'doc:b3', mime: 'application/epub+zip', bytes: 'shared in a chat' }]);
+    await message('tg-test', BOOKS, [{ key: 'doc:b4', mime: 'application/pdf', bytes: 'shared with slack' }]);
+    await message('tg-test', OTHER, [{ key: 'doc:o1', mime: 'application/pdf', bytes: 'a contract' }, { key: 'doc:o2', mime: 'application/epub+zip', bytes: 'shared in a chat' }]);
+    await message('tg-test', `${BOOKS}7`, [{ key: 'doc:p1', mime: 'application/pdf', bytes: 'a longer chat id' }]);
+    await message('slack-test', 'C0SYNTH01', [{ key: 'F0BOOK1', mime: 'application/pdf', bytes: 'shared with slack' }]);
+  });
+  afterAll(async () => {
+    await db.drop();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('refuses a chat on another connector, a malformed chat, and both or neither of --kind and --chat', async () => {
+    expect(await dropFilesPlan(db.sql, 'slack-test', { chat: BOOKS })).toBe('not_telegram');
+    expect(await dropFiles(db.sql, 'slack-test', { chat: BOOKS }, { dataDir, actor: 'test' })).toBe('not_telegram');
+    expect(await dropFilesPlan(db.sql, 'tg-test', { chat: '%' })).toBe('bad_chat');
+    expect(await dropFiles(db.sql, 'tg-test', { chat: 'books' }, { dataDir, actor: 'test' })).toBe('bad_chat');
+    const a = io();
+    expect(await runSource(['drop-files', 'tg-test', '--chat', BOOKS, '--kind', 'video'], db.sql, a.io, { dataDir })).toBe(64);
+    expect(await runSource(['drop-files', 'tg-test'], db.sql, a.io, { dataDir })).toBe(64);
+    expect((await rows()).every((r) => r.status === 'stored')).toBe(true);
+  });
+
+  it('the dry run counts the chat alone and changes nothing', async () => {
+    const before = await rows();
+    const a = io();
+    expect(await runSource(['drop-files', 'tg-test', '--chat', BOOKS], db.sql, a.io, { dataDir })).toBe(64);
+    expect(a.out.join('\n')).toContain('would delete 3 file(s)');
+    expect(a.out.join('\n')).toContain('of 6 stored row(s) (5 distinct file(s); 2 kept');
+    expect(await dropFilesPlan(db.sql, 'tg-test', { chat: BOOKS })).toMatchObject({ rows: 6, files: 5, kept: 2, skipped: false });
+    expect(await rows()).toEqual(before);
+    expect(await scope('tg-test')).toEqual({ exclude: ['-1001'], attachments_skip_kinds: ['video'] });
+  });
+
+  it('removes the chat files no other row uses, marks the rows dropped, excludes the chat; again changes nothing', async () => {
+    const a = io();
+    expect(await runSource(['drop-files', 'tg-test', `--chat=${BOOKS}`, '--confirm'], db.sql, a.io, { dataDir })).toBe(0);
+    expect(a.out.join('\n')).toContain('6 row(s) marked dropped; 3 file(s) removed');
+    expect(a.out.join('\n')).toContain('2 kept because another row still uses them');
+    const after = await rows();
+    const of = (k: string) => after.filter((r) => r.file_key === k);
+    for (const k of ['doc:b1', 'doc:b2', 'doc:b3', 'doc:b4', 'photo:c1']) {
+      for (const r of of(k)) expect(r).toMatchObject({ status: 'dropped', sha256: null, name: `${k}.bin` });
+    }
+    expect(of('doc:b1')).toHaveLength(2);
+    expect(of('doc:b1')[0]).toMatchObject({ mime: 'application/epub+zip', size: String(Buffer.byteLength('book one')) });
+    for (const k of ['doc:o1', 'doc:o2', 'doc:p1', 'F0BOOK1']) expect(of(k)[0]?.status).toBe('stored');
+    expect(has('book one')).toBe(false);
+    expect(has('book two')).toBe(false);
+    expect(has('a cover')).toBe(false);
+    expect(has('shared in a chat')).toBe(true);
+    expect(has('shared with slack')).toBe(true);
+    expect(has('a contract')).toBe(true);
+    expect(has('a longer chat id')).toBe(true);
+    expect(await scope('tg-test')).toEqual({ exclude: ['-1001', BOOKS], attachments_skip_kinds: ['video'] });
+    const [log] = await db.sql<{ payload: Record<string, unknown> }[]>`
+      SELECT payload FROM audit_log WHERE event = 'source.drop_files' ORDER BY seq DESC LIMIT 1`;
+    expect(log?.payload).toMatchObject({ source: 'tg-test', chat: BOOKS, added: true, rows: 6, removed: 3, missing: 0, kept: 2 });
+    expect(JSON.stringify(log?.payload)).not.toContain('.bin');
+
+    const again = await dropFiles(db.sql, 'tg-test', { chat: BOOKS }, { dataDir, actor: 'test' });
+    expect(again).toEqual({ added: false, rows: 0, removed: 0, missing: 0, kept: 0, bytes: 0 });
+    expect(await rows()).toEqual(after);
+    expect(await scope('tg-test')).toEqual({ exclude: ['-1001', BOOKS], attachments_skip_kinds: ['video'] });
+  });
+
+  it('a crash after a removal leaves the rows stored, and the next run finishes them, in batches of one row', async () => {
+    await message('tg-test', OTHER, [{ key: 'doc:x1', mime: 'application/zip', bytes: 'archive one' }, { key: 'doc:x2', mime: 'application/zip', bytes: 'archive two' }]);
+    let calls = 0;
+    await expect(dropFiles(db.sql, 'tg-test', { chat: OTHER }, { dataDir, actor: 'test', batch: 1,
+      afterRemove: () => { if (++calls === 2) throw new Error('crash'); } })).rejects.toThrow('crash');
+    const mid = (await rows()).filter((r) => ['doc:o1', 'doc:o2', 'doc:x1', 'doc:x2'].includes(r.file_key));
+    expect(mid.filter((r) => r.status === 'stored').length).toBeGreaterThan(0);
+    const r = await dropFiles(db.sql, 'tg-test', { chat: OTHER }, { dataDir, actor: 'test', batch: 1 });
+    expect(r).toMatchObject({ added: false });
+    if (typeof r !== 'string') expect(r.removed + r.missing).toBeGreaterThan(0);
+    const end = (await rows()).filter((x) => ['doc:o1', 'doc:o2', 'doc:x1', 'doc:x2'].includes(x.file_key));
+    expect(end.every((x) => x.status === 'dropped' && x.sha256 === null)).toBe(true);
+    // The book both chats held is gone now that neither holds it; the longer chat id was never touched.
+    expect(has('shared in a chat')).toBe(false);
+    expect(has('a longer chat id')).toBe(true);
+    expect(absentFileNote('dropped')).toContain('the owner dropped');
   });
 });

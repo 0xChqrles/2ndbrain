@@ -1,7 +1,7 @@
 # Status
 
-_Last updated: 2026-12-20 (the disk filled by video attachments: skip a kind of file per source and drop the stored
-ones, D-443; the Knowledge conversation says why a reading failed, D-444; built, not deployed). Earlier on 2026-12-18
+_Last updated: 2026-12-21 (drop the stored files of one Telegram chat, D-445; D-443 and D-444 deployed and run on
+the server on 2026-12-20). Earlier on 2026-12-18
 (live on the VPS at `main`: the usable MVP, D-427 to D-435; long citation lists, D-436; project
 context, the Ask page with a real agent and the Claude Code plug, D-437 to D-441; repaired sleep reports, D-442).
 Previous updates: 2026-12-17 (the usable MVP built); 2026-12-16 (dated state
@@ -56,12 +56,17 @@ Deployed at `main` after a backup and a passing restore test; serve is enabled a
   file of the owner's account, about 210 GB of video, under `<data dir>/files/`; the nightly backup copies files into
   its repository on the same disk, so the disk filled and PostgreSQL refused writes [R:owner's report and the server's
   logs, 2026-12-19]. The owner decided on 2026-12-20 to delete the videos from the server and stop downloading them
-  (they stay on Telegram). Built on branch `skip-videos`, not deployed: migrations 0054 and 0055, the per-source setting
-  `scope.attachments_skip_kinds` and `sbrain source files` / `sbrain source drop-files <id> --kind video --confirm`
-  (dry run first; safe to run again). The same day the Knowledge conversation failed two questions with no reason while
-  the Google plan's sign-in was lost (`agy_not_signed_in` in serve's log): it now says why and names `sudo sbrain agy
-  login` (D-444). [UNVERIFIED] on the server: the drop-files run on the real rows, the backup repository's space after
-  its next prune, the page's sentence with the real agy error text.
+  (they stay on Telegram). Deployed on 2026-12-20 (migrations 0054 and 0055): the per-source setting
+  `scope.attachments_skip_kinds` and `sbrain source files` / `sbrain source drop-files <id> --kind video --confirm`.
+  The run on the server removed 18,156 files, 200.8 GB, in about a minute; the connector then skipped videos and a
+  backup succeeded [R:the server's output, 2026-12-20]. The same day the Knowledge conversation failed two questions
+  with no reason while the Google plan's sign-in was lost (`agy_not_signed_in` in serve's log): it now says why and
+  names `sudo sbrain agy login` (D-444), which the owner saw on the page [R:owner's report, 2026-12-21].
+- **Disk at 92% again on 2026-12-21: one channel's e-books (D-445).** With videos skipped, the catch-up reached one
+  broadcast channel of about 120,000 messages and about 157 GB of files. The owner decided to delete that channel's
+  files and stop reading it: `sbrain source drop-files <id> --chat <chat id> --confirm` (migration 0056, status
+  `dropped`). Lesson kept: before a history catch-up, compare the attachment volume with the free disk, and remember
+  the backup repository on the same disk doubles it. [UNVERIFIED] until run on the server.
 
 ### Project chat (2026-12-18, D-437 to D-441, no migration, deployed 2026-12-18)
 

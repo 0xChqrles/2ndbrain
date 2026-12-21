@@ -12,8 +12,8 @@ import { sha256 } from './hash.js';
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 
-/** What an attachment row's status can be (migrations 0004, 0054). Only `stored` has a file. */
-export const ATTACHMENT_STATUSES = ['stored', 'skipped_too_large', 'skipped_kind', 'failed'] as const;
+/** What an attachment row's status can be (migrations 0004, 0054, 0056). Only `stored` has a file. */
+export const ATTACHMENT_STATUSES = ['stored', 'skipped_too_large', 'skipped_kind', 'dropped', 'failed'] as const;
 export type AttachmentStatus = (typeof ATTACHMENT_STATUSES)[number];
 
 /** A kind the owner can skip (D-443): a MIME top-level type, lower-case ("video", "audio", "image", "application"). */
@@ -77,10 +77,12 @@ export class AttachmentFileGone extends Error {
 }
 
 /**
- * Where a reader shows why an attachment has no file: the status as stored, except `skipped_kind`, said in words (the
- * owner's setting, D-443), so an agent does not take it for a failure.
+ * Where a reader shows why an attachment has no file: the status as stored, except `skipped_kind` and `dropped`, said
+ * in words (the owner's setting, D-443; the owner's removal of a chat's files, D-445), so an agent does not take either
+ * for a failure.
  */
 export function absentFileNote(status: string): string {
+  if (status === 'dropped') return "removed: the owner dropped this chat's files (the original stays on the provider)";
   return status === 'skipped_kind' ? "not downloaded: the owner's setting skips this kind of file" : status;
 }
 

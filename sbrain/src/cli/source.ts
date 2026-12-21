@@ -7,7 +7,8 @@
 //   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
 //   sbrain source slack titles                                         names the Slack conversations (D-430)
 //   sbrain source files <id>                                           its attachment rows by kind and status (D-443)
-//   sbrain source drop-files <id> --kind <kind> [--confirm]            removes the stored files of a kind (D-443)
+//   sbrain source drop-files <id> --kind <kind> | --chat <chat id> [--confirm]   removes the stored files of a kind
+//                                                                      (D-443), or of one Telegram chat (D-445)
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
 //   sbrain route clear <conversation>                                  back to the source's default, unmuted
 //   sbrain route list
@@ -17,7 +18,7 @@ import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { skipKindsProblem } from '../core/attachments.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
-import { dropFiles, dropFilesPlan, sourceFiles } from '../gate/files.js';
+import { CHAT_RE, dropFiles, dropFilesPlan, sourceFiles, type DropError } from '../gate/files.js';
 import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
 import { withNameLookups } from '../conn/slack/connector.js';
 import { conversationName } from '../conn/slack/ingest.js';
@@ -33,14 +34,14 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
        sbrain source note <id> [<text> | --clear]
        sbrain source slack titles
        sbrain source files <id>
-       sbrain source drop-files <id> --kind <kind> [--confirm]
+       sbrain source drop-files <id> --kind <kind> | --chat <chat id> [--confirm]
   note: what you want the agents reading the source to know about it, in your words (who else used the account, what
   to take with a grain of salt); without <text> it prints the note, --clear removes it (D-372).
   slack titles: names every Slack conversation you are in (#channel, or the people of a DM) on its conversation
   entity, from one users.conversations pass with the slack-user-token credential. Run it again at will: nothing
   changes twice, and a conversation's route is kept (D-430).
   files: the source's attachment rows by kind (the MIME top-level type: video, audio, image, application…) and status
-  (stored, skipped_kind, skipped_too_large, failed), with their count, distinct files and bytes (D-443).
+  (stored, skipped_kind, skipped_too_large, dropped, failed), with their count, distinct files and bytes (D-443).
   drop-files: removes the source's stored files of one kind from the data dir and stops downloading that kind. Without
   --confirm it prints what it would delete (rows, files, bytes, and the files kept because another row still uses
   them) and changes nothing. With --confirm it adds the kind to the source's attachments_skip_kinds, removes each file
@@ -50,6 +51,10 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   running it again, and a connector about to claim a file being removed reads its message again on its next pass.
   Pausing the source first avoids that race (no source has a pause of its own: sudo systemctl stop sbrain, then
   start it again) (D-443).
+  --chat <chat id> instead of --kind, on a telegram_user source: the same for the stored files on one chat's messages,
+  whatever their kind (the chat's marked id, e.g. -1001700000001). With --confirm the chat is added to the source's
+  scope exclude, so it is no longer read once serve restarts, and the rows are marked dropped. The chat's messages
+  already stored are kept (D-445).
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
@@ -292,12 +297,15 @@ async function files(sql: Sql, rest: readonly string[], io: Io): Promise<number>
   return 0;
 }
 
-/** `sbrain source drop-files <id> --kind <kind> [--confirm]` (D-443): a dry run without --confirm, like forget. */
+/** `sbrain source drop-files <id> --kind <kind> | --chat <chat id> [--confirm]` (D-443, D-445): a dry run without --confirm, like forget. */
 async function dropFilesCommand(sql: Sql, rest: readonly string[], io: Io, dataDir: string | undefined): Promise<number> {
   let parsed;
   try {
-    parsed = parseArgs({ args: [...rest], allowPositionals: true, strict: true,
-      options: { kind: { type: 'string' }, confirm: { type: 'boolean' } } });
+    // A chat's marked id starts with a dash, which parseArgs takes for an option: `--chat -100…` is read as `--chat=-100…`.
+    const args = rest.flatMap((a, i) => a === '--chat' && CHAT_RE.test(rest[i + 1] ?? '') ? [`--chat=${rest[i + 1]}`]
+      : rest[i - 1] === '--chat' && CHAT_RE.test(a) ? [] : [a]);
+    parsed = parseArgs({ args, allowPositionals: true, strict: true,
+      options: { kind: { type: 'string' }, chat: { type: 'string' }, confirm: { type: 'boolean' } } });
   } catch (e) {
     io.err(`${(e as Error).message}\n${SOURCE_USAGE}`);
     return 64;
@@ -305,20 +313,27 @@ async function dropFilesCommand(sql: Sql, rest: readonly string[], io: Io, dataD
   const { values: v, positionals } = parsed;
   const id = positionals[0];
   const kind = v.kind?.trim().toLowerCase();
-  if (positionals.length !== 1 || !id || !kind) {
+  const chat = v.chat?.trim();
+  if (positionals.length !== 1 || !id || Boolean(kind) === Boolean(chat)) {
     io.err(SOURCE_USAGE);
     return 64;
   }
-  const said = (e: 'no_source' | 'bad_kind'): number => {
-    io.err(e === 'no_source' ? `no source ${id}` : `--kind is a MIME top-level type, e.g. video or audio (not ${kind})`);
+  const target = chat ? { chat } : (kind ?? '');
+  const flag = chat ? `--chat ${chat}` : `--kind ${kind}`;
+  const said = (e: DropError): number => {
+    io.err(e === 'no_source' ? `no source ${id}`
+      : e === 'bad_kind' ? `--kind is a MIME top-level type, e.g. video or audio (not ${kind})`
+        : e === 'bad_chat' ? `--chat is a Telegram chat's marked id, e.g. -1001700000001 (not ${chat})`
+          : `--chat needs a telegram_user source (${id} is not one)`);
     return e === 'no_source' ? 1 : 64;
   };
   if (!v.confirm) {
-    const p = await dropFilesPlan(sql, id, kind);
+    const p = await dropFilesPlan(sql, id, target);
     if (typeof p === 'string') return said(p);
-    io.out(`drop-files ${id} --kind ${kind} would delete ${p.files - p.kept} file(s), ${fmtBytes(p.bytes)}, of ${p.rows} stored `
-      + `row(s) (${p.files} distinct file(s); ${p.kept} kept because another row still uses them); the rows become skipped_kind`
-      + ` and ${p.skipped ? `${kind} stays` : `${kind} is added`} to the source's attachments_skip_kinds.`);
+    io.out(`drop-files ${id} ${flag} would delete ${p.files - p.kept} file(s), ${fmtBytes(p.bytes)}, of ${p.rows} stored `
+      + `row(s) (${p.files} distinct file(s); ${p.kept} kept because another row still uses them); the rows become `
+      + (chat ? `dropped and the chat ${p.skipped ? 'stays in' : 'is added to'} the source's exclude.`
+        : `skipped_kind and ${p.skipped ? `${kind} stays` : `${kind} is added`} to the source's attachments_skip_kinds.`));
     io.out('Nothing changed. Run again with --confirm (pausing the source first avoids racing a download in flight).');
     return 64;
   }
@@ -326,11 +341,12 @@ async function dropFilesCommand(sql: Sql, rest: readonly string[], io: Io, dataD
     io.err('no data dir configured: the files cannot be found');
     return 78;
   }
-  const r = await dropFiles(sql, id, kind, { dataDir, actor: 'owner:cli' });
+  const r = await dropFiles(sql, id, target, { dataDir, actor: 'owner:cli' });
   if (typeof r === 'string') return said(r);
-  io.out(`drop-files ${id} --kind ${kind}: ${r.rows} row(s) marked skipped_kind; ${r.removed} file(s) removed (${fmtBytes(r.bytes)}), `
-    + `${r.missing} already gone, ${r.kept} kept because another row still uses them; ${kind} `
-    + `${r.added ? 'added to' : 'already in'} the source's attachments_skip_kinds.`);
+  io.out(`drop-files ${id} ${flag}: ${r.rows} row(s) marked ${chat ? 'dropped' : 'skipped_kind'}; ${r.removed} file(s) removed `
+    + `(${fmtBytes(r.bytes)}), ${r.missing} already gone, ${r.kept} kept because another row still uses them; `
+    + (chat ? `the chat ${r.added ? 'added to' : 'already in'} the source's exclude (restart serve so it is no longer read).`
+      : `${kind} ${r.added ? 'added to' : 'already in'} the source's attachments_skip_kinds.`));
   return 0;
 }
 

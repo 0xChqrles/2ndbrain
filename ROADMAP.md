@@ -28,6 +28,19 @@ key, run on the real VPS.
 
 ## 16. Roadmap
 
+**Current plan since 2026-12-23 (D-446, issue #114).** It replaces the steps below, kept as history.
+
+| # | Step | Done when |
+|---|---|---|
+| 1 | **The dev machine**, with one small web project: sessions on the VPS, pasted images and files, live links (`devbox/`, D-447) | after two or three days the owner still prefers it to working locally |
+| 2 | **The other projects** | the owner's daily work runs there |
+| 3 | **find, write, send** in Claude Code, Codex, agy and opencode | after a week the owner has almost stopped pasting people's messages into sessions |
+| 4 | **The dashboard**, from zero: today, what the owner owes people, what is running | the owner picked its design before any code, and opens it by themself |
+
+If step 1 or 3 fails, stop and rethink before building more.
+
+### The plan before 2026-12-23
+
 **What "usable" means (the owner, 2026-12-17).** The system is usable when two workflows work on the owner's own
 instance, on the real accounts, from a phone or a laptop:
 

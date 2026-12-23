@@ -1,5 +1,10 @@
 # Status
 
+**2026-12-23: new direction (D-446, issue #114).** sbrain becomes an always-on dev machine that knows its owner. Step 1
+is built in `devbox/` (D-447) and installed on the VPS and the owner's Mac for one web project. The
+links open from the public internet, without Tailscale. It waits for the owner's sign-ins in the CLIs. Not built: a browser terminal for other devices. sbrain itself is unchanged and
+still running. Everything below describes the system before this change.
+
 _Last updated: 2026-12-21 (drop the stored files of one Telegram chat, D-445; D-443 and D-444 deployed and run on
 the server on 2026-12-20). Earlier on 2026-12-18
 (live on the VPS at `main`: the usable MVP, D-427 to D-435; long citation lists, D-436; project

@@ -5,6 +5,10 @@ The catalogue of the system's own agents is in `ORGANIZATION.md` (see `DECISIONS
 
 ## Project state
 
+**Since 2026-12-23 the direction is D-446 (issue #114): an always-on dev machine that knows its owner.** New work goes
+to `devbox/` and to the find, write and send tools. The main agent, Leads, missions, briefs and the web cockpit are
+frozen: fix what breaks, add nothing. The paragraph below is the state before that.
+
 MVP built (M0–M4). Spec v2 (2026-12-04): **efficiency first** (D-239 to D-246), then **no limits** (2026-12-07,
 D-315 to D-323). `ROADMAP.md` §16 step 2, "Unblock", is merged (PR #82); step 4, "Engine pool", is built (D-285 to
 D-314); step 4b, "Memory and sessions" (GitHub issue #83), is built on branch `main-agent-memory` (D-325 to D-352):

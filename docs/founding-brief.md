@@ -7,6 +7,25 @@
 > **Amended by the owner on 2026-12-04: read the addendum below first. Where the addendum and the original text
 > disagree, the addendum wins.** The original text is kept unedited after it.
 
+> **Amended again on 2026-12-23: addendum B, just below, wins over everything after it.**
+
+---
+
+# Owner addendum B (2026-12-23): a dev machine that knows me
+
+Recorded as D-446; the full text is GitHub issue #114. The owner's words are in quotation marks.
+
+- The project was "still not usable": "nothing actually fits in my workflow".
+- The website is "horrible, really ugly and doesn't properly work, and so slow".
+- The owner also uses agy, Codex and opencode, not only Claude Code.
+- "I'd like my sessions to be on the VPS by default, without having to care about ssh."
+- A project served on the VPS should be visible automatically on a subdomain, "to share live stuff very easily, and
+  check them from any device".
+- Maybe later, "a kind of dashboard" for what there is to do and the calendar, "but clearly not with the actual app
+  design".
+
+It replaces the agent organisation (§3, A3) and the app (§9) as the product. A1, efficiency without limits, stands.
+
 ---
 
 # Owner addendum (2026-12-04): efficiency first

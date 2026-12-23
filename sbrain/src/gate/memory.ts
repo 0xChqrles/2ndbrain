@@ -58,6 +58,9 @@ export interface MemoryClaim {
 export const MEMORY_SEARCH_DEFAULT = 10;
 /** A hit's snippet: a pointer, not the text; memory_get returns the whole text. */
 const SNIPPET_CHARS = 280;
+/** What the Instagram import writes before the caption of a shared post, and what a reader sees: those words are not the sender's (D-454). */
+const CAPTION = '[shared caption] ';
+const SHARED_POST = '[a post by someone else, only shared here; these are not the sender\'s words] ';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Events carry no epistemic status; they rank like an `observed` claim [ASSUMPTION: 0.9]. */
 const EVENT_BOOST = 0.9;
@@ -139,7 +142,7 @@ export async function memorySearch(sql: Db, scope: MemoryScope, query: string, l
                       ${project}::text AS project, ${SCOPE_BOOST}::float8 AS boost),
     hits AS (
       SELECT 'event' AS type, e.id::text AS id, e.occurred_at AS at, e.source_id AS source, e.thread_key, a.name AS author,
-             left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet, NULL::text AS kind, NULL::text AS status,
+             left(replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}), ${SNIPPET_CHARS}) AS snippet, NULL::text AS kind, NULL::text AS status,
              NULL::text AS origin,
              ts_rank(e.tsv, q.tq) * ${EVENT_BOOST}
                * power(0.5, greatest(extract(epoch FROM now() - e.occurred_at), 0) / (30 * 86400.0))
@@ -222,8 +225,8 @@ export async function memoryGet(sql: Db, scope: MemoryScope, id: string, o: { da
   const { all, synthetic } = split(scope);
   const [row] = await sql<MemoryEvent[]>`
     SELECT 'event' AS type, e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
-           e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet,
-           e.direction, e.permalink, coalesce(e.text, '') AS text
+           e.source_id AS source, e.thread_key, a.name AS author, left(replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}), ${SNIPPET_CHARS}) AS snippet,
+           e.direction, e.permalink, replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}) AS text
     FROM events e LEFT JOIN entities a ON a.id = e.author_id
     WHERE e.id = ${id} AND e.erased_at IS NULL AND (${all}::boolean OR (e.domain = 'synthetic') = ${synthetic}::boolean)`;
   if (!row) return null;
@@ -597,7 +600,7 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
           JOIN entities c ON c.id = x.entity_id WHERE x.alias_kind = 'conversation' AND x.value = n.result #>> '{conversation,key}'))) AS conversation,
       e.thread_key, CASE e.origin WHEN 'owner' THEN 'owner' WHEN 'owner_approved' THEN 'owner (sent by sbrain)'
         ELSE coalesce(p.name, a.name, n.result->>'author_name') END AS author,
-      e.author_id::text AS "authorId", e.raw_id::text AS "rawId", e.direction, e.permalink, coalesce(e.text, '') AS text
+      e.author_id::text AS "authorId", e.raw_id::text AS "rawId", e.direction, e.permalink, replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}) AS text
     FROM pick JOIN events e ON e.id = pick.id LEFT JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
     LEFT JOIN entities a ON a.id = e.author_id LEFT JOIN entities p ON p.id = a.merged_into
     ORDER BY pick.rank`;

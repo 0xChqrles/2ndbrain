@@ -292,6 +292,14 @@ describe('the door', () => {
       expect(await tool('memory_get', { id: id['m31'] })).toMatchObject({ text: 'message number 31 about the boat' });
     });
 
+    it('never gives the words of a shared post as the sender\'s (D-454)', async () => {
+      await put('share', { conv: 'c-share', thread: 'c-share', at: '2026-01-05T10:00:00Z', text: 'look\n[shared caption] My fabulous quince gnocchi' });
+      const [m] = (await tool('message_find', { query: 'quince gnocchi' }))['messages'] as { text: string }[];
+      expect(m!.text).toBe("look\n[a post by someone else, only shared here; these are not the sender's words] My fabulous quince gnocchi");
+      expect((await tool('memory_get', { id: id['share'] }))['text']).toBe(m!.text);
+      await db.sql`DELETE FROM events WHERE id = ${id['share']!}`.catch(() => {});
+    });
+
     it('gives the life pages whole, with the pages of the people they name (D-452)', async () => {
       expect(await tool('about_owner')).toMatchObject({ error: 'not_found' });
       const page = (path: string, text: string, section = 0) => db.sql`INSERT INTO knowledge_files (path, section, heading, text, entity_id, scope, commit, changed_at)

@@ -395,7 +395,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const id = e!.id;
     const others = Array.from({ length: 8 }, () => randomUUID());
     const page = [`# Zoe`, `- Works at the bakery. · evidence ${others[0]}`, `- Had tests done. · evidence ${id}`, `- Told by two. · evidence ${others[0]} ${id} · state {"a":1}`,
-      `- A friend for years. · evidence ${[...others, id].join(' ')} · closes ${others[1]}`, `- "The ${m} RESULTS  came back this morning."`, 'The end.'].join('\n');
+      `- A friend for years. · evidence ${[...others, id].join(' ')} · closes ${others[1]}`, `- "The ${m} RESULTS  came back this morning."`,
+      `- Wrong: ${id} is not about Zoe`, `- Moved house. · evidence ${others[2]} · closes ${id}`, 'The end.'].join('\n');
     mkdirSync(join(k, 'people'), { recursive: true });
     mkdirSync(join(k, 'topics'), { recursive: true });
     for (const f of ['people/zoe.md', 'topics/health.md', 'USER.md', 'MEMORY.md']) writeFileSync(join(k, f), page);
@@ -405,7 +406,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
     expect(await runForget(['event', id, '--confirm'], db.sql, deps, io, { knowledgeDir: k })).toBe(0);
     const left = [`# Zoe`, `- Works at the bakery. · evidence ${others[0]}`, '[forgotten]', '[forgotten]', `- A friend for years. · evidence ${others.join(' ')} · closes ${others[1]}`,
-      '[forgotten]', 'The end.'].join('\n');
+      '[forgotten]', '[forgotten]', `- Moved house. · evidence ${others[2]}`, 'The end.'].join('\n');
     for (const f of ['people/zoe.md', 'topics/health.md', 'USER.md', 'MEMORY.md']) expect(readFileSync(join(k, f), 'utf8'), f).toBe(left);
     expect(readFileSync(join(k, 'SOUL.md'), 'utf8')).toBe(page);
     expect(lines.join('\n')).toMatch(/4 line\(s\) rest on other messages too.*people\/zoe\.md:5/);

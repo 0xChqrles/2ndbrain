@@ -154,7 +154,9 @@ function standingFiles(dir: string, rel = ''): string[] {
 
 /** In a standing page a shorter message ("on arrive") would take unrelated statements with it; there, its id finds its lines. */
 const TELLING = 20;
-const CITED = / · evidence ((?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[ ]?)+)/gi;
+const UUIDS = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+/** The fields of a line that hold record ids; an id anywhere else (a flag in "To check") names the record itself. */
+const CITED = / · (evidence|closes|against) ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?: +[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})*)/gi;
 
 /**
  * A standing page's line without the forgotten records: whole when it neither shows nor cites one; `[forgotten]` when it
@@ -162,15 +164,17 @@ const CITED = / · evidence ((?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[ ]?)
  * statement hundreds of messages carry is not the forgotten one's copy. `kept` marks those, for the owner to read.
  */
 export function redactLine(line: string, fragments: readonly string[], ids: ReadonlySet<string>): { line: string; kept: boolean } {
-  const cited = [...line.matchAll(CITED)].flatMap((m) => m[1]!.trim().toLowerCase().split(/ +/));
+  const listed = [...line.matchAll(CITED)].map((m) => ({ field: m[1]!.toLowerCase(), ids: m[2]!.toLowerCase().split(/ +/) }));
+  const cited = listed.filter((x) => x.field === 'evidence').flatMap((x) => x.ids);
   const hit = cited.filter((c) => ids.has(c));
   // Compared without the citations: megabytes of ids are no text.
   const said = line.replace(CITED, '').replace(/\s+/g, ' ').toLowerCase();
-  if (fragments.some((f) => f.length >= TELLING && said.includes(f)) || (hit.length > 0 && (cited.length <= SHORT_LIST || hit.length === cited.length))) return { line: FORGOTTEN, kept: false };
-  if (hit.length === 0) return { line, kept: false };
-  return { kept: true, line: line.replace(CITED, (_, list: string) => {
-    const left = list.trim().split(/ +/).filter((c) => !ids.has(c.toLowerCase()));
-    return left.length ? ` · evidence ${left.join(' ')}${list.endsWith(' ') ? ' ' : ''}` : '';
+  const named = said.match(UUIDS)?.some((x) => ids.has(x)) ?? false;
+  if (named || fragments.some((f) => f.length >= TELLING && said.includes(f)) || (hit.length > 0 && (cited.length <= SHORT_LIST || hit.length === cited.length))) return { line: FORGOTTEN, kept: false };
+  if (!listed.some((x) => x.ids.some((c) => ids.has(c)))) return { line, kept: false };
+  return { kept: hit.length > 0, line: line.replace(CITED, (_, field: string, list: string) => {
+    const left = list.split(/ +/).filter((c) => !ids.has(c.toLowerCase()));
+    return left.length ? ` · ${field} ${left.join(' ')}` : '';
   }) };
 }
 

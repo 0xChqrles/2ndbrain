@@ -63,6 +63,8 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
     await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by) VALUES
       ('slack-work', 'slack', 'T0', 'work', ARRAY['in', 'out'], 'active', 'test'),
       ('wa', 'whatsapp', 'wa', 'personal', ARRAY['in'], 'active', 'test'),
+      ('gpt', 'chatgpt_export', 'gpt', 'personal', ARRAY['in'], 'active', 'test'),
+      ('tg', 'telegram_user', 'tg', 'personal', ARRAY['in'], 'active', 'test'),
       ('mail', 'gmail', 'work', 'work', ARRAY['in', 'out'], 'active', 'test')`;
     const owner = await person('owner', 'Owner', [], { owner: true });
     const alice = await person('alice', 'alice.m', [['slack_user', 'U0ALICE']]);
@@ -100,6 +102,9 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
       at: '2026-12-08T08:00:00Z', text: 'Invoice attached.' });
     await msg('own', { source: 'slack-work', conv: 'slack:T0:D0BOB', type: 'im', author: owner, at: '2026-12-09T12:05:00Z', text: 'Will do.',
       direction: 'out', origin: 'owner' });
+    await msg('gpt1', { source: 'gpt', domain: 'personal', conv: 'gpt:1', type: 'user', at: '2026-12-01T10:00:00Z', text: 'A zygote thesis, explained.' });
+    const news = await person('news', 'Daily News', [['telegram_channel', '-1001']]);
+    await msg('news1', { source: 'tg', domain: 'personal', conv: 'tg:-1001', author: news, at: '2026-12-02T10:00:00Z', text: 'Zygote thesis makes headlines.' });
     // Late at night in UTC, already the next day in Paris.
     await msg('night', { source: 'slack-work', conv: 'slack:T0:C0GEN', title: '#general', author: bob, at: '2026-12-10T23:30:00Z',
       text: 'Night owl message.' });
@@ -166,7 +171,7 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
     expect(p1.next_offset).toBe(3);
     expect([...ids(p1), ...ids(p2)]).toEqual(ids(all).slice(0, 6));
     expect((await findMessages(db.sql, real, { source: ['email', 'whatsapp'] })).sources).toEqual(['mail', 'wa']);
-    expect((await findMessages(db.sql, real, { source: 'fax' })).note).toMatch(/no source is called fax; the sources are: mail \(gmail\)/);
+    expect((await findMessages(db.sql, real, { source: 'fax' })).note).toMatch(/no source is called fax; the sources are: .*mail \(gmail\)/);
     expect((await findMessages(db.sql, real, { from: 'Zoltan' })).note).toMatch(/nobody sbrain knows is named "Zoltan"/);
   });
 
@@ -182,6 +187,31 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
     expect(ids(await findMessages(db.sql, real, { conversation: 'invoice' }))).toEqual([id['mail1']]);
     expect((await findMessages(db.sql, real, { conversation: 'nowhere' })).note).toMatch(/no conversation/);
     expect(ids(await findMessages(db.sql, real, { query: 'release thursday' }))).toEqual([id['a1']]);
+  });
+
+  it('finds a subject: every word first, else the best matches, common words and AI chats aside, and pages the same way', async () => {
+    // No message holds all three words: the one with two of them comes before the ones with one.
+    const topic = await findMessages(db.sql, real, { query: 'releases slipping thursday' });
+    expect(topic.matched).toBe('any');
+    expect(topic.messages[0]?.id).toBe(id['a1']);
+    expect(ids(topic)).toEqual([id['a1'], id['r1']]);
+    expect(topic.note).toMatch(/some of them/);
+    const p1 = await findMessages(db.sql, real, { query: 'releases slipping thursday', limit: 1 });
+    const p2 = await findMessages(db.sql, real, { query: 'releases slipping thursday', limit: 1, offset: p1.next_offset! });
+    expect([...ids(p1), ...ids(p2)]).toEqual(ids(topic));
+    // Every word: newest first as before, and a word on what to try when little matched; asked for any, the rest too.
+    const all = await findMessages(db.sql, real, { query: 'release thursday' });
+    expect(all).toMatchObject({ matched: 'all', note: expect.stringContaining('match "any"') });
+    expect(ids(await findMessages(db.sql, real, { query: 'release thursday', match: 'any' }))).toEqual([id['a1'], id['r1']]);
+    // The other filters still hold, and nothing at all is said so.
+    expect(ids(await findMessages(db.sql, real, { query: 'releases slipping thursday', from: 'Bob' }))).toEqual([id['r1']]);
+    expect(await findMessages(db.sql, real, { query: "zeppelin d'azur | & !" })).toMatchObject({ messages: [], note: expect.stringMatching(/other words/) });
+    // The owner's chats with an assistant and a news channel stay out of a subject unless their source is named.
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'work', originChannel: 'cli' });
+    const q = { query: 'zygote thesis' };
+    expect((await tool(s.token, 'message_find', q)).payload['messages']).toEqual([]);
+    expect((await tool(s.token, 'message_find', { ...q, source: 'gpt' })).payload['messages']).toHaveLength(1);
+    expect((await tool(s.token, 'message_find', { ...q, source: 'telegram' })).payload['messages']).toHaveLength(1);
   });
 
   it('shows an edited message once, as edited, with its stored file; hides a deleted one and an erased one', async () => {
@@ -244,7 +274,7 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
     const list = await call(s.token, 'tools/list');
     const def = list.result.tools?.find((t) => t.name === 'message_find');
     expect(def?.description).toContain('{from: "Alice", source: "slack"}');
-    expect(Object.keys(def?.inputSchema.properties ?? {})).toEqual(['from', 'source', 'conversation', 'query', 'since', 'until', 'direction',
+    expect(Object.keys(def?.inputSchema.properties ?? {})).toEqual(['from', 'source', 'conversation', 'query', 'match', 'since', 'until', 'direction',
       'limit', 'offset']);
     expect(Object.values(def?.inputSchema.properties ?? {}).every((p) => (p.description ?? '').length > 10)).toBe(true);
     const found = await tool(s.token, 'message_find', { from: 'bob', source: 'slack', limit: 1 });

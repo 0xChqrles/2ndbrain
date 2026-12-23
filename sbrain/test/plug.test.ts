@@ -19,7 +19,7 @@ import { closeSession, type GateDeps } from '../src/gate/gateway.js';
 import { createMcpServer, type AgentTools } from '../src/gate/mcp.js';
 import { buildForSession, openPlugSession } from '../src/cli/plug.js';
 import { CONTEXT_FILE, CONTEXT_MARKER, PLUG_RULES, connectProject, contextDelta, contextDirFor, EXCLUDE_LINES, plugMcpServer, plugSettings,
-  plugStateDir, projectOfDir, readTurn, recordTurn, removePlugContexts, runBridge, sessionStart, sweepBridges,
+  FIND_INSTRUCTIONS, FIND_TOOLS, plugStateDir, projectOfDir, readTurn, recordTurn, removePlugContexts, runBridge, sessionStart, sweepBridges,
   turnActivation, noteBridge } from '../src/harness/plug.js';
 import { commit, NOW, put, seedContextEval, ZONE, type Seeded } from './support/context-eval.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -136,6 +136,22 @@ describe.skipIf(!TEST_DB_URL)('the Claude Code plug (live database)', () => {
     expect(writes).toHaveLength(2);
     c2.end();
     expect((await done2).sessionId).not.toBe(r.sessionId);
+  });
+
+  it('the bridge with no project: the main agent, only the tools that find messages, introduced to the client (D-448)', async () => {
+    const c = client();
+    const done = runBridge({ input: c.input, output: c.output, gateUrl: mcpUrl, offer: { tools: FIND_TOOLS, instructions: FIND_INSTRUCTIONS },
+      open: () => openPlugSession(db.sql, gate, null), close: (id) => closeSession(db.sql, id), activation: async () => null });
+    const init = await c.call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+    expect((init['result'] as { instructions: string }).instructions).toContain('message_find');
+    const list = await c.call('tools/list');
+    expect((list['result'] as { tools: { name: string }[] }).tools.map((t) => t.name).sort()).toEqual(['memory_get', 'message_find']);
+    const found = toolResult(await c.call('tools/call', { name: 'message_find', arguments: { from: 'priya', source: 'slack', limit: 5 } }));
+    expect(JSON.stringify(found['messages'])).toContain('intermediate certificate');
+    c.end();
+    const { sessionId } = await done;
+    const [x] = await db.sql<{ agent_id: string }[]>`SELECT agent_id FROM sessions WHERE id = ${sessionId}`;
+    expect(x?.agent_id).toBe('main');
   });
 
   it('the bridge says so when serve is down, and a killed bridge\'s gate session is closed by the next one', async () => {

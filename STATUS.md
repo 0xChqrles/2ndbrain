@@ -2,8 +2,9 @@
 
 **2026-12-23: new direction (D-446, issue #114).** sbrain becomes an always-on dev machine that knows its owner. Step 1
 is built in `devbox/` (D-447) and installed on the VPS and the owner's Mac for one web project. The
-links open from the public internet, without Tailscale. It waits for the owner's sign-ins in the CLIs. Not built: a browser terminal for other devices. sbrain itself is unchanged and
-still running. Everything below describes the system before this change.
+links open from the public internet, without Tailscale, and the owner works in it. Step 3 has its first part, find
+(D-448): the owner's messages from any CLI in any folder. Not built: write and send there, and a browser terminal for
+other devices. sbrain itself still runs as before. Everything below describes the system before this change.
 
 _Last updated: 2026-12-21 (drop the stored files of one Telegram chat, D-445; D-443 and D-444 deployed and run on
 the server on 2026-12-20). Earlier on 2026-12-18

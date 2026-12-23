@@ -2,7 +2,8 @@
 //
 //   project connect <project> [--dir <checkout>]   write the plug for a project (default checkout: a worktree of its
 //                        mirror at <data>/worktrees/plug/<project>, branch plug/<project>)
-//   mcp [--project <p>]  the stdio MCP bridge Claude Code starts once per session (its user-scope server `sbrain`)
+//   mcp [--project <p>]  the stdio MCP bridge a CLI starts once per session (its user-scope server `sbrain`). With no
+//                        project: the owner's messages only (find, D-448), for Claude Code, Codex, opencode and agy
 //   hook session-start [--project <p>] | hook prompt   the SessionStart and UserPromptSubmit hooks (stdin: the hook's JSON)
 //   remote <project> [--setup]   the Remote Control server of a connected project, kept running
 //                        (sbrain-remote@<project>.service); --setup runs it once in the terminal for Claude Code's questions
@@ -14,7 +15,7 @@ import { join } from 'node:path';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import type { GateDeps } from '../gate/gateway.js';
-import { connectProject, contextDirFor, noteBridge, plugCheckoutDir, plugStateDir, projectOfDir, readRegistry, readTurn, recordTurn,
+import { connectProject, contextDirFor, FIND_INSTRUCTIONS, FIND_TOOLS, noteBridge, plugCheckoutDir, plugStateDir, projectOfDir, readRegistry, readTurn, recordTurn,
   removePlugContexts, runBridge, sessionStart, sweepBridges, turnActivation, type BuiltContext, type ConnectResult,
 } from '../harness/plug.js';
 
@@ -149,11 +150,11 @@ export async function runConnectCommand(argv: readonly string[], log: Logger): P
 // ─────────────────────────────── mcp ───────────────────────────────
 
 /** The gate session a project's bridge runs under: its Lead's (the main agent's when it has none), the owner's priority. */
-export async function openPlugSession(sql: Sql, gate: GateDeps, project: string): Promise<{ sessionId: string; token: string }> {
+export async function openPlugSession(sql: Sql, gate: GateDeps, project: string | null): Promise<{ sessionId: string; token: string }> {
   const { listProjects, leadAgentId } = await import('../orch/projects.js');
   const { openSession } = await import('../gate/gateway.js');
-  const [p] = await listProjects(sql, project);
-  const lead = p?.lead ?? leadAgentId(project);
+  const [p] = project === null ? [] : await listProjects(sql, project);
+  const lead = project === null ? 'main' : p?.lead ?? leadAgentId(project);
   const [a] = await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${lead}`;
   const agentId = a?.status === 'active' ? lead : 'main';
   const s = await openSession(sql, gate, { agentId, domain: p?.domain ?? 'work', originChannel: 'cli', priority: 'owner' });
@@ -163,7 +164,7 @@ export async function openPlugSession(sql: Sql, gate: GateDeps, project: string)
 export async function runMcpCommand(argv: readonly string[], log: Logger): Promise<number> {
   const f = flag(argv, '--project');
   if (typeof f === 'string' || f.rest.length > 0) {
-    process.stderr.write('usage: sbrain mcp [--project <project>]   (Claude Code starts it: a stdio MCP server)\n');
+    process.stderr.write('usage: sbrain mcp [--project <project>]   (a CLI starts it: a stdio MCP server; no project: the owner\'s messages)\n');
     return 64;
   }
   const { loadInstanceConfig, readCredential, serviceAddresses } = await import('../core/config.js');
@@ -173,10 +174,6 @@ export async function runMcpCommand(argv: readonly string[], log: Logger): Promi
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const cfg = loadInstanceConfig();
   const project = await projectOf(f.value, cfg.dataDir);
-  if (project === null) {
-    process.stderr.write('sbrain mcp: no project (--project, SBRAIN_PROJECT, or a connected checkout as the working directory)\n');
-    return 64;
-  }
   const stateDir = plugStateDir(cfg.dataDir);
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 1 });
   const gate: GateDeps = { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() };
@@ -192,6 +189,7 @@ export async function runMcpCommand(argv: readonly string[], log: Logger): Promi
     await sweepBridges(stateDir, (id) => closeSession(sql, id)).catch(() => 0);
     const r = await runBridge({
       input: process.stdin, output: process.stdout, gateUrl: serviceAddresses().mcpUrl, log,
+      ...(project === null ? { offer: { tools: FIND_TOOLS, instructions: FIND_INSTRUCTIONS } } : {}),
       open: async () => {
         const s = await openPlugSession(sql, gate, project);
         note = await noteBridge(stateDir, s.sessionId, process.pid);

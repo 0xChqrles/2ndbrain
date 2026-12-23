@@ -184,6 +184,7 @@ describe.skipIf(!TEST_DB_URL)('message_find (live database)', () => {
     expect((await findMessages(db.sql, real, { conversation: 'slack:T0:D0BOB' })).messages.map((m) => m.author)).toEqual(['owner', 'Robert Durand (Bob)']);
     expect(ids(await findMessages(db.sql, real, { from: 'Bob', conversation: 'dm' }))).toEqual([id['dm']]);
     expect(ids(await findMessages(db.sql, real, { conversation: 'dm', direction: 'out' }))).toEqual([id['own']]);
+    for (const from of ['me', 'Moi']) expect(ids(await findMessages(db.sql, real, { conversation: 'dm', from }))).toEqual([id['own']]);
     expect(ids(await findMessages(db.sql, real, { conversation: 'invoice' }))).toEqual([id['mail1']]);
     expect((await findMessages(db.sql, real, { conversation: 'nowhere' })).note).toMatch(/no conversation/);
     expect(ids(await findMessages(db.sql, real, { query: 'release thursday' }))).toEqual([id['a1']]);

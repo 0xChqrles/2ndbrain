@@ -35,6 +35,7 @@ knowledge/
   USER.md                 # ## Essentials is the owner card, other sections stay searchable
   MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
   STYLE.md                # the owner's writing voice, for the Writer
+  life/me.md  life/relations.md  life/<year>.md   # what every conversation about the owner starts from (about_owner, D-452)
   journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
   people/<name>.md        # one profile per known person, linked accounts or a cited mention (D-397)
@@ -695,6 +696,12 @@ scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`
     show a fragment.
 
   The audit log keeps IDs and hashes only. The backup erasure horizon is the 30-day restic retention, which is documented.
+- **`sbrain set-aside <file>` / `sbrain put-back <file> | --reason <reason>`** (D-451): messages the owner wants
+  out of every reader's reach without being deleted. Migration 0058 moves `events.text` and the words of
+  `event_stages.result` into `set_aside`, and sets `erased_at`; `put-back` restores the rows as they were. `list` counts
+  them by reason. Not reached: `raw_inbound.payload` (read by connectors only), the pages of `knowledge/` (edited by
+  hand or by the rewrite), claims, runs and briefs that already quoted a message, and an exported file imported again
+  under new ids.
 - **Retention:** `sources.retention_days`. A nightly job erases expired raw content. Owner-confirmed claims survive with an `evidence_expired` marker.
 - **Retention matrix (C-12; must be complete before real data, milestone M4).** Every store has a row: store → retention → erasure method.
 
@@ -750,6 +757,10 @@ knowledge-repo rewrite are superseded.
      values show a fragment); the runs of a redacted mission (its session's and its review's) lose their output even
      when it shows no fragment. *As built (D-309):* the cross-vendor reviewer's run is the activation (`reviewer`,
      `mission`, the mission's id), so that wipe covers its output too.
+
+  8. *As built (D-347, D-450):* the lines of `knowledge/` go too, in every page but `SOUL.md`: those that show the text,
+     and those that stand on the forgotten record with at most four others. A statement many records carry loses the id and
+     is listed for the owner. Git history keeps the old text.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

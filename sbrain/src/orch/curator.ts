@@ -51,7 +51,7 @@ import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepa
   type Review, type ReviewKind } from './retrospective.js';
 import { readPairs } from './relationships.js';
 import { problemLines, repairPrompt, type ReportProblem } from './reports.js';
-import { memoryLanguage } from './memory-language.js';
+import { memoryLanguage, privateMatters } from './memory-language.js';
 import { neonReview } from './neon-review.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
 import { fileSleep, pendingSleep, prepareSleep, sleepProblems, sleepPrompt, type SleepDay } from './sleep.js';
@@ -294,6 +294,7 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
     memoryLanguage,
+    privateMatters,
     `Knowledge curator run for ${what}, night of ${i.date} (${i.timeZone}).`,
     `Base commit ${i.base}; the watermark was ${i.watermark ?? 'not set (every note is new)'}.`,
     '',
@@ -322,6 +323,15 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
     `- Keep "## Now" in ${index} current; move fronts untouched for weeks to "## Dormant"; archive superseded facts with dates.`,
     `- A contradiction you cannot settle goes under "## To check" in ${index}, one dated line each (the owner sees it in the brief).`,
     '- Keep standing knowledge selective. Project runs write only project knowledge.',
+    ...(i.root === 'root' ? [
+      '- life/ holds what every new conversation about the owner starts from (about_owner): me.md (who they are, what is going on,',
+      '  their people, their timeline), relations.md (their loves, who cares about them, fallings-out), portraits.md (what each',
+      '  person is like), gouts.md (their tastes, from their own words only) and one page per year in detail. When life/me.md',
+      '  exists: rewrite its part on the present from tonight\'s evidence (take out what is over, date it), and correct in all of',
+      '  them what a newer message or the owner contradicts. Add to the others only what will still matter in a year. One line per',
+      '  event, said once; no citation ids; as long as the depth is real, never padded. In portraits.md the reading',
+      '  comes first: how close they really are, what is going on between them now, what has changed; one angry sentence or a joke',
+      '  is not a relationship, and what the owner says of their own feelings is right. Keep the owner\'s headings and wording.'] : []),
     '- Never edit SOUL.md, .sbrain/ or the notes; do not commit.',
     '- What the owner wrote (an inbox item, a file the owner edited) is the owner\'s word: take it as confirmed. You may',
     '  reshape it into the memory format; never revert it, "correct" it or drop its substance. A note that contradicts',

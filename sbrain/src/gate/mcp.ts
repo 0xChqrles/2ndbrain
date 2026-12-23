@@ -34,7 +34,7 @@ import { ClaimDraft } from '../core/protocol.js';
 import { DRAFT_SEND_TYPES } from './actions.js';
 import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
-import { findMessages, memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT,
+import { aboutOwner, findMessages, LONG_ANSWER, memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT,
   MESSAGE_FIND_DEFAULT, sessionScope, shownFile, THREAD_AROUND, TOPIC_DEFAULT } from './memory.js';
 import { SHORT_LIST } from '../core/evidence.js';
 import { moment, situationAt } from './state.js';
@@ -43,10 +43,10 @@ export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'message_find', 'memory_propose', 'action_submit',
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'message_find', 'about_owner', 'memory_propose', 'action_submit',
   'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
-const READ_TOOLS: ReadonlySet<string> = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find'] satisfies McpToolName[]);
+const READ_TOOLS: ReadonlySet<string> = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find', 'about_owner'] satisfies McpToolName[]);
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -132,7 +132,7 @@ const MemoryGetArgs = z.strictObject({
 const MessageFindArgs = z.strictObject({
   from: z.string().min(1).optional()
     .describe('Who wrote it, as the owner says it: a first name, a nickname, a full name, a handle, an email address, '
-      + 'a Slack user id, a people/ profile path or an entity id.'),
+      + 'a Slack user id, a people/ profile path or an entity id; "me" for the owner.'),
   source: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional()
     .describe('Where: "slack", "whatsapp", "telegram", "email", "imessage", "instagram", or a source id; a list for several.'),
   conversation: z.string().min(1).optional()
@@ -259,6 +259,16 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'follow: name the source ("chatgpt", "claude", "telegram") to search those. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MessageFindArgs),
+  },
+  {
+    name: 'about_owner',
+    description: [
+      'The owner\'s life, whole: who they are, how to answer them, what is going on now, what each person around them is like and',
+      'where things stand between them, their loves, who cares about them and who does not, their tastes, their timeline. Takes no argument. Call it first for any question about',
+      'the owner or the people in their life ("who are my exes", "where did I live in 2021"), before any search: messages hold',
+      'words, not conclusions. profiles gives the page of each person named, for memory_get. Read-only.',
+    ].join(' '),
+    inputSchema: jsonSchema(z.strictObject({})),
   },
   {
     name: 'memory_propose',
@@ -485,6 +495,7 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, {});
       case 'tools/list':
         return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema,
+          ...(name === 'about_owner' || name === 'memory_get' ? { _meta: LONG_ANSWER } : {}),
           // Codex asks before every call of a tool that does not say it only reads.
           ...(READ_TOOLS.has(name) ? { annotations: { readOnlyHint: true, openWorldHint: false } } : {}) })) });
       case 'tools/call': {
@@ -530,6 +541,11 @@ export function createMcpServer(deps: McpDeps): Server {
       const state = await situationAt(deps.sql, { about: a.data.about, at: at > now ? now : at, sources: a.data.sources ?? null, scope: sessionScope(session) });
       outcome(true, `entries=${state.entries.length}`);
       return rpcResult(id, toolText({ ok: true, ...state }));
+    }
+    if (tool.name === 'about_owner') {
+      const life = await aboutOwner(deps.sql, sessionScope(session));
+      outcome(life.pages.length > 0, `pages=${life.pages.length}`);
+      return rpcResult(id, toolText(life.pages.length > 0 ? { ok: true, ...life } : { ok: false, error: 'not_written_yet' }, life.pages.length === 0));
     }
     if (tool.name === 'message_find') {
       const a = MessageFindArgs.safeParse(args);

@@ -58,6 +58,9 @@ export interface MemoryClaim {
 export const MEMORY_SEARCH_DEFAULT = 10;
 /** A hit's snippet: a pointer, not the text; memory_get returns the whole text. */
 const SNIPPET_CHARS = 280;
+/** What the Instagram import writes before the caption of a shared post, and what a reader sees: those words are not the sender's (D-454). */
+const CAPTION = '[shared caption] ';
+const SHARED_POST = '[a post by someone else, only shared here; these are not the sender\'s words] ';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Events carry no epistemic status; they rank like an `observed` claim [ASSUMPTION: 0.9]. */
 const EVENT_BOOST = 0.9;
@@ -139,7 +142,7 @@ export async function memorySearch(sql: Db, scope: MemoryScope, query: string, l
                       ${project}::text AS project, ${SCOPE_BOOST}::float8 AS boost),
     hits AS (
       SELECT 'event' AS type, e.id::text AS id, e.occurred_at AS at, e.source_id AS source, e.thread_key, a.name AS author,
-             left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet, NULL::text AS kind, NULL::text AS status,
+             left(replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}), ${SNIPPET_CHARS}) AS snippet, NULL::text AS kind, NULL::text AS status,
              NULL::text AS origin,
              ts_rank(e.tsv, q.tq) * ${EVENT_BOOST}
                * power(0.5, greatest(extract(epoch FROM now() - e.occurred_at), 0) / (30 * 86400.0))
@@ -222,8 +225,8 @@ export async function memoryGet(sql: Db, scope: MemoryScope, id: string, o: { da
   const { all, synthetic } = split(scope);
   const [row] = await sql<MemoryEvent[]>`
     SELECT 'event' AS type, e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
-           e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet,
-           e.direction, e.permalink, coalesce(e.text, '') AS text
+           e.source_id AS source, e.thread_key, a.name AS author, left(replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}), ${SNIPPET_CHARS}) AS snippet,
+           e.direction, e.permalink, replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}) AS text
     FROM events e LEFT JOIN entities a ON a.id = e.author_id
     WHERE e.id = ${id} AND e.erased_at IS NULL AND (${all}::boolean OR (e.domain = 'synthetic') = ${synthetic}::boolean)`;
   if (!row) return null;
@@ -349,6 +352,29 @@ async function profileHeads(sql: Db, scope: MemoryScope): Promise<ProfileHead[]>
     return [{ path, title, spellings: [title, ...aliases].flatMap(spell),
       ids: [...text.matchAll(/^sbrain-entity:\s*([0-9a-f-]{36})\s*$/gim)].map((m) => m[1]!.toLowerCase()) }];
   });
+}
+
+/** The order of life/ in about_owner, which gives all of it (D-452, D-454): what matters most first, for a client that cuts a long answer. */
+export const LIFE_PAGES = ['life/me.md', 'life/portraits.md', 'life/relations.md', 'life/gouts.md'] as const;
+/** Claude Code writes a longer tool answer to a file instead of showing it, unless the tool says how long it may be (500,000 at most). */
+export const LONG_ANSWER = { 'anthropic/maxResultSizeChars': 500_000 } as const;
+
+export interface Life {
+  pages: { path: string; changed_at: string; text: string }[];
+  /** The profile of each person the pages name. */
+  profiles: { name: string; path: string }[];
+}
+
+/** `about_owner` (D-452): the owner's life pages, whole, and where to read further. No search and no model: three reads. */
+export async function aboutOwner(sql: Db, scope: MemoryScope): Promise<Life> {
+  const paths = (await sql<{ path: string }[]>`SELECT DISTINCT path FROM knowledge_files WHERE path LIKE 'life/%' ORDER BY path`).map((r) => r.path);
+  const ordered = [...LIFE_PAGES.filter((p) => paths.includes(p)), ...paths.filter((p) => !(LIFE_PAGES as readonly string[]).includes(p))];
+  const files = (await Promise.all(ordered.map((p) => memoryGetFile(sql, scope, p)))).filter((f) => f !== null);
+  const pages = files.map((f) => ({ path: f.path, changed_at: f.changed_at, text: shownFile(f).text }));
+  if (pages.length === 0) return { pages, profiles: [] };
+  const said = ` ${foldWords(pages.map((p) => p.text).join(' ')).join(' ')} `;
+  const profiles = (await profileHeads(sql, scope)).filter((h) => h.spellings.map((s) => foldWords(s).join(' ')).some((s) => s.length >= 3 && said.includes(` ${s} `)));
+  return { pages, profiles: profiles.map((h) => ({ name: h.title, path: h.path })) };
 }
 
 /** Each id's whole merge tree: its survivor (the root, followed at any depth) and everyone merged into it. */
@@ -575,7 +601,7 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
           JOIN entities c ON c.id = x.entity_id WHERE x.alias_kind = 'conversation' AND x.value = n.result #>> '{conversation,key}'))) AS conversation,
       e.thread_key, CASE e.origin WHEN 'owner' THEN 'owner' WHEN 'owner_approved' THEN 'owner (sent by sbrain)'
         ELSE coalesce(p.name, a.name, n.result->>'author_name') END AS author,
-      e.author_id::text AS "authorId", e.raw_id::text AS "rawId", e.direction, e.permalink, coalesce(e.text, '') AS text
+      e.author_id::text AS "authorId", e.raw_id::text AS "rawId", e.direction, e.permalink, replace(coalesce(e.text, ''), ${CAPTION}, ${SHARED_POST}) AS text
     FROM pick JOIN events e ON e.id = pick.id LEFT JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
     LEFT JOIN entities a ON a.id = e.author_id LEFT JOIN entities p ON p.id = a.merged_into
     ORDER BY pick.rank`;
@@ -735,13 +761,20 @@ async function conversationsNamed(sql: Db, c: string): Promise<{ keys: string[] 
  * message_find: the visible messages that match every argument given, newest first, whole. Read-only, deterministic.
  * Throws RangeError for a since/until that is not a date or an ISO time.
  */
-export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o: { zone?: string; dataDir?: string | null } = {})
+/** `from` as an assistant says the owner: their own messages, not someone called "Me". */
+const OWNER_WORDS: ReadonlySet<string> = new Set(['me', 'myself', 'i', 'moi', 'je', 'owner', 'the owner']);
+
+export async function findMessages(sql: Db, scope: MemoryScope, given: FindQuery, o: { zone?: string; dataDir?: string | null; notAfter?: Date | null } = {})
   : Promise<FindResult> {
+  const { from, ...rest } = given;
+  const q: FindQuery = from !== undefined && !rest.people && OWNER_WORDS.has(foldWords(from).join(' ')) ? { ...rest, direction: 'out' } : given;
   const zone = o.zone ?? 'UTC';
   let limit = Math.max(1, Math.floor(q.limit ?? MESSAGE_FIND_DEFAULT));
   const offset = Math.max(0, Math.floor(q.offset ?? 0));
   const since = q.since === undefined ? null : await instant(sql, q.since, zone, 'start');
-  const until = q.until === undefined ? null : await instant(sql, q.until, zone, 'end');
+  const asked = q.until === undefined ? null : await instant(sql, q.until, zone, 'end');
+  // `notAfter` (the door): never anything later, whatever `until` asks.
+  const until = o.notAfter && (asked === null || asked > o.notAfter) ? o.notAfter : asked;
   const out: Omit<FindResult, 'messages' | 'next_offset'> = {};
   const none = (note: string): FindResult => ({ ...out, messages: [], next_offset: null, note });
 

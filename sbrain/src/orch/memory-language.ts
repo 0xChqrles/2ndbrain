@@ -17,3 +17,8 @@ export const correctionGuidance = `Use explicit owner corrections to resolve con
 or fill relevant gaps. Choose topics and their importance independently from the underlying evidence.
 Do not quote or list corrections, repeat their framing, or treat their recency, repetition or detail as importance.
 Do not use a correction alone to infer a pattern or trait. Never attribute a clarification to an unrelated record.`;
+
+// D-451: how the pages, read in work sessions and through the door, treat grave or intimate matters.
+export const privateMatters = `The memory is complete: relationships, conflicts, confidences and blunt opinions belong in it
+when they matter. Grave events are named plainly, with when and who, never played down, and without graphic details.
+Write nothing sexual about anyone who was a minor at the time.`;

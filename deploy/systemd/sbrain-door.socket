@@ -1,0 +1,15 @@
+# Only Caddy (and root) can knock: the door has no TCP port.
+[Unit]
+Description=sbrain door's socket
+ConditionPathExists=!/run/sbrain/halt/HALT
+
+[Socket]
+ListenStream=/run/sbrain-door/http.sock
+SocketUser=root
+SocketGroup=caddy
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

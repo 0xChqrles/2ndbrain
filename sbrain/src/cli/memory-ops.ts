@@ -17,12 +17,16 @@ import { filePath, lockFile } from '../core/attachments.js';
 import type { Sql } from '../core/db.js';
 import { FORGET_KINDS, forget, forgetPlan, type ForgetKind, type ForgetNotes } from '../gate/forget.js';
 import type { GateDeps } from '../gate/gateway.js';
+import { asideCounts, parseAside, putBack, setAside, type AsideRow } from '../gate/setaside.js';
 import { assertImportable, exportMemory, ImportError, importMemory, parseExport, type KnowledgeRef } from '../gate/portability.js';
 import { enqueueKnowledgeCommit, git, gitRun, reindex } from '../orch/knowledge.js';
 
 export const EXPORT_USAGE = 'usage: sbrain export --out <dir> [--domain <domain>] | --jsonl [--out <file>] [--domain <domain>]';
 export const IMPORT_USAGE = 'usage: sbrain import <dir> | --jsonl <file>';
 export const FORGET_USAGE = 'usage: sbrain forget event|claim|source|person <id> [--confirm]';
+
+export const ASIDE_USAGE = 'usage: sbrain set-aside list | <file> [--confirm]\n       sbrain put-back <file> | --reason <reason> [--confirm]\n'
+  + '       <file>: one message per line, <event id>[<tab><reason>]';
 
 /** The files of an export directory (D-347). */
 export const MEMORY_FILE = 'memory.jsonl';
@@ -156,6 +160,34 @@ export async function runImport(argv: readonly string[], sql: Sql, io: OpsIo, op
   }
 }
 
+/** `sbrain set-aside` / `sbrain put-back` (D-451): out of every reader's reach, and back. Never prints a message. */
+export async function runAside(argv: readonly string[], sql: Sql, io: OpsIo, opts: { dataDir?: string } = {}): Promise<number> {
+  const back = argv[0] === 'put-back';
+  const reason = flag(argv, '--reason');
+  const file = argv[1];
+  if (!back && file === 'list') {
+    const rows = await asideCounts(sql);
+    for (const r of rows) io.out(`${r.reason.padEnd(12)} ${r.source.padEnd(18)} ${r.n}`);
+    io.out(`${rows.reduce((n, r) => n + r.n, 0)} message(s) set aside`);
+    return 0;
+  }
+  if (back && reason !== undefined ? reason === '' || reason.startsWith('--') : file === undefined || file.startsWith('--')) { io.err(ASIDE_USAGE); return 64; }
+  const byReason = back && reason !== undefined;
+  let rows: AsideRow[] = [];
+  if (!byReason) {
+    try { rows = parseAside(await readFile(file as string, 'utf8')); } catch (err) { io.err(`${argv[0]}: ${(err as Error).message}`); return 1; }
+  }
+  if (!argv.includes('--confirm')) {
+    io.out(byReason ? `would put back every message set aside for "${reason}".` : `would ${back ? 'put back' : 'set aside'} ${rows.length} message(s).`);
+    io.out('Run again with --confirm.');
+    return 64;
+  }
+  const n = !back ? await setAside(sql, rows) : await putBack(sql, byReason ? { reason: reason as string } : { ids: rows.map((r) => r.id) });
+  if (!back && n > 0 && opts.dataDir) await import('../harness/plug.js').then((m) => m.removePlugContexts(opts.dataDir ?? ''));
+  io.out(`${n} message(s) ${back ? 'put back' : 'set aside'}${byReason || n === rows.length ? '' : ` (${rows.length - n} of the file's were not, already so or unknown)`}.`);
+  return 0;
+}
+
 export async function runForget(argv: readonly string[], sql: Sql, gate: GateDeps, io: OpsIo,
   opts: { dataDir?: string; knowledgeDir?: string } = {}): Promise<number> {
   const [kind, target] = argv;
@@ -202,6 +234,9 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
     + `${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s), ${c.quick_answers} quick answer(s); `
     + `${c.drafts} draft(s); `
     + `${c.notes} note(s) redacted${c.notes > 0 ? ' (committed by serve\'s commit queue)' : ''}.`);
+  if (r.kept.length > 0) {
+    io.out(`${r.kept.length} line(s) rest on other messages too and stay, without this one: read them and delete what should go: ${r.kept.join(', ')}`);
+  }
   if (contexts > 0) io.out(`${contexts} Claude Code project context file(s) removed: rebuilt at the next session start.`);
   if (c.telegram_residue > 0) {
     io.out(`${c.telegram_residue} delivered Telegram message(s) showed this content and were not deleted: delete them in the chat.`);

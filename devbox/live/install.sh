@@ -6,9 +6,18 @@ set -euo pipefail
 U=${1:?user}; DOMAIN=${2:?domain}; ADDR=${3:?address}
 HERE=$(cd "$(dirname "$0")" && pwd); H=$(getent passwd "$U" | cut -d: -f6)
 install -d /opt/devbox && install -m 0644 "$HERE/live.ts" /opt/devbox/live.ts
-id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
+getent group caddy >/dev/null || groupadd --system caddy
+id caddy >/dev/null 2>&1 || useradd --system -g caddy --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
 # Only the public address: Tailscale already serves 443 on its own.
+# live.d: sites of their own under the same certificate (sbrain's door, D-449), ahead of the dev servers. A name that
+# starts with sbdoor- never reaches live.ts, even when the door's file is gone: its key would go with it.
+install -d -m 0755 /etc/devbox/live.d
+caddy version | grep -qE '^v2\.(1[2-9]|[2-9][0-9]|11\.([89]|[1-9][0-9]))' || { echo "caddy 2.11.8 or later is needed" >&2; exit 1; }
 cat > /etc/devbox/Caddyfile <<C
+{
+	# No local control port: any program on this machine could point the sites elsewhere.
+	admin off
+}
 *.$DOMAIN {
 	bind $ADDR
 	tls {
@@ -16,9 +25,16 @@ cat > /etc/devbox/Caddyfile <<C
 		# Route 53 needs a moment before all its servers know the record.
 		propagation_delay 45s
 	}
-	header X-Robots-Tag noindex
-	reverse_proxy 127.0.0.1:8700 {
-		flush_interval -1
+	import /etc/devbox/live.d/*.caddy
+	@reserved header_regexp Host (?i)^sbdoor-
+	handle @reserved {
+		respond 404
+	}
+	handle {
+		header X-Robots-Tag noindex
+		reverse_proxy 127.0.0.1:8700 {
+			flush_interval -1
+		}
 	}
 }
 C

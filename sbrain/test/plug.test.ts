@@ -145,7 +145,7 @@ describe.skipIf(!TEST_DB_URL)('the Claude Code plug (live database)', () => {
     const init = await c.call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
     expect((init['result'] as { instructions: string }).instructions).toContain('message_find');
     const list = await c.call('tools/list');
-    expect((list['result'] as { tools: { name: string }[] }).tools.map((t) => t.name).sort()).toEqual(['memory_get', 'message_find']);
+    expect((list['result'] as { tools: { name: string }[] }).tools.map((t) => t.name).sort()).toEqual(['about_owner', 'memory_get', 'message_find']);
     const found = toolResult(await c.call('tools/call', { name: 'message_find', arguments: { from: 'priya', source: 'slack', limit: 5 } }));
     expect(JSON.stringify(found['messages'])).toContain('intermediate certificate');
     c.end();

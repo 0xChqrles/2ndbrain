@@ -44,7 +44,8 @@ cd "$APP"
 
 if [ "$PULL" = 1 ]; then
   say "git pull"
-  [ -z "$REF" ] || git checkout -q "$REF"
+  # Fetched first: a branch pushed since the last deploy is unknown here until then.
+  [ -z "$REF" ] || { git fetch -q origin; git checkout -q "$REF"; }
   git pull -q --ff-only
 fi
 REV=$(git rev-parse --short HEAD 2>/dev/null || echo local)
@@ -153,7 +154,7 @@ sbrain/sidecars/whatsapp/bin/sbrain-whatsapp version
 
 say "units, tmpfiles, wrapper"
 # The same files as provision.sh installs. A running serve keeps its old settings until the restart below.
-install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
+install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer deploy/systemd/*.socket deploy/systemd/*.path /etc/systemd/system/
 install -m 0644 deploy/tmpfiles.d/sbrain.conf /etc/tmpfiles.d/sbrain.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/sbrain.conf
 install -m 0755 deploy/bin/sbrain /usr/local/bin/sbrain
@@ -181,6 +182,10 @@ if [ "$RESTART" = 1 ]; then
   # Started and holding its lock: from now on a reboot starts it too (a unit stopped by hand was left disabled).
   systemctl enable -q sbrain
 fi
+
+# After the start: a door that cannot be installed never keeps sbrain down.
+say "the door (read-only search for the owner's Claude app; closed until sbrain-door on)"
+sh deploy/door/install.sh
 
 say "selftest"
 /usr/local/bin/sbrain selftest

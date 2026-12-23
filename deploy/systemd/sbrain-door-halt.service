@@ -1,0 +1,8 @@
+# Stops the door while the halt file is there, then opens it again if the owner had it on.
+[Unit]
+Description=Close sbrain's door for as long as sbrain is halted
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/bin/sh -c 'systemctl stop sbrain-door.socket sbrain-door.service sbrain-door-gpt.service; while [ -e /run/sbrain/halt/HALT ]; do sleep 1; done; if systemctl -q is-enabled sbrain-door.socket; then systemctl start --no-block sbrain-door.socket; if systemctl -q is-enabled sbrain-door-gpt.service; then systemctl start --no-block sbrain-door-gpt.service; fi; fi'

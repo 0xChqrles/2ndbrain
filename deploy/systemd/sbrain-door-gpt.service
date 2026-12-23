@@ -1,0 +1,63 @@
+# The door's second way in, for the owner's ChatGPT (D-453): OpenAI's Secure MCP Tunnel client. It calls OpenAI and waits
+# for questions there, so nothing listens for ChatGPT on the internet; it passes them to the door's socket with a key of
+# its own. Not our code, so it sees OpenAI, the name server and that socket, and nothing else of this machine. Off until
+# `sudo sbrain-door gpt on`.
+[Unit]
+Description=sbrain door for ChatGPT (OpenAI's tunnel client)
+After=sbrain-door.socket network-online.target
+Wants=network-online.target
+ConditionPathExists=!/run/sbrain/halt/HALT
+ConditionPathExists=/etc/sbrain-door-gpt/tunnel.env
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+# The door's socket is Caddy's (sbrain-door.socket).
+SupplementaryGroups=caddy
+EnvironmentFile=/etc/sbrain-door-gpt/tunnel.env
+LoadCredential=openai:/etc/sbrain-door-gpt/openai
+LoadCredential=door:/etc/sbrain-door-gpt/door
+ExecStart=/opt/sbrain/tunnel-client/tunnel-client-runtime run \
+  --control-plane.api-key file:${CREDENTIALS_DIRECTORY}/openai \
+  --control-plane.poll-channel main \
+  --mcp.server-url channel=main,url=http://sbrain-door/mcp,unix-socket=/run/sbrain-door/http.sock \
+  --mcp.extra-headers "Authorization: file:${CREDENTIALS_DIRECTORY}/door" \
+  --mcp.oauth-discovery disabled \
+  --harpoon.hosts-include-loopback=false --harpoon.hosts-include-private=false \
+  --health.unix-socket /run/sbrain-door-gpt/health.sock \
+  --log.level info --log.format json
+Restart=always
+RestartSec=5
+KillSignal=SIGKILL
+SuccessExitStatus=SIGKILL
+RuntimeDirectory=sbrain-door-gpt
+RuntimeDirectoryMode=0700
+LogNamespace=sbrain-door
+UMask=0077
+RootDirectory=/opt/sbrain/door-root
+MountAPIVFS=yes
+BindReadOnlyPaths=/opt/sbrain/tunnel-client /run/sbrain-door /etc/ssl/certs /etc/resolv.conf -/usr/share/ca-certificates
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

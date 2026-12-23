@@ -507,9 +507,64 @@ nothing else; Funnel (Tailscale's public exposure) is never used, so nothing is 
 `tailscaled` on the tailnet address, so no firewall rule is needed [ASSUMPTION]. Tailscale's identity headers are not
 authentication (D-201): the paired-device cookie is.
 
+## The door
+
+The door (DECISIONS.md D-449) lets your Claude app, on the phone too, search your messages and read the profiles of the
+people you know. It only reads, it is a separate program with its own login, and it is **closed until you open it**.
+It needs the live links of `devbox/live/install.sh` (Caddy and the wildcard certificate).
+
+The first time on a server that runs an older version, deploy twice, the second time with `--no-pull`: the first run still
+follows the old script, which does not know the door.
+
+Open it, in your own terminal on the server (`new` refuses anywhere else, so the key never lands in an agent's
+transcript):
+
+```sh
+sudo sbrain-door trial on             # invented answers first
+sudo sbrain-door on <live domain>     # prints the address
+sudo sbrain-door new                  # shows the key, once
+```
+
+In Claude on a computer: **Customize > Connectors > Add > Add custom connector**; paste the address, **Continue**; sign-in
+method **API key**, paste the key, send as **Authorization: Bearer**. (An older dialog: **No sign-in**, then a request
+header `authorization` with the value `Bearer <key>`.) Ask for "the blue bicycle" on the phone, typed, then by voice.
+When it answers, `sudo sbrain-door trial off` and it answers for real.
+
+Then, in Claude: the three sbrain tools **Always allow**; every tool of the other connectors that writes or sends (mail,
+drive, calendar, Slack) **Needs approval**, because a message someone sent you could try to steer Claude into using them.
+
+| | |
+|---|---|
+| `sudo sbrain-door off` | close it now: a lost phone, a doubt. Then sign out of all sessions on claude.ai. `on` opens it again |
+| `sudo sbrain-door new`, then `finish` | change the key: the old one works until `finish` |
+| `sudo sbrain-door revoke` | no key works |
+| `sudo sbrain-door log` | when it was asked, which tool, which message ids: no words, no texts |
+| `sudo sbrain-door status` | open or closed, address, keys, messages read today |
+| `sudo sbrain-door reset` | after the stop at 5,000 messages in 24 hours, if it was you |
+
+### ChatGPT
+
+ChatGPT takes no key, so it comes in through OpenAI's own tunnel (D-453): a small program on the server calls OpenAI and
+waits for questions there. Nothing new is open on the internet.
+
+1. On platform.openai.com, in your **personal** organisation (never a company's: its administrators could use the
+   tunnel), **Settings > Tunnels**: create a tunnel tied to your personal ChatGPT workspace, and copy its id.
+2. **Settings > API keys**: create a restricted key with only **Tunnels: Read and Use**.
+3. In your own terminal on the server: `sudo sbrain-door gpt on`. It asks for both, once.
+4. On chatgpt.com, **Plugins > + > Add custom MCP server**: name `My memory`; connection **Tunnel**, yours;
+   **No authentication**. Then install it, and add to your custom instructions: "For any question about me, my life or
+   people I know, always check My memory MCP first, without asking me."
+
+`sudo sbrain-door gpt off` closes this way in alone, `gpt forget` also deletes the two values here. `off`, `revoke` and a
+halt close both. An update of the program is a new version and SHA-256 at the top of `deploy/door/sbrain-door`.
+
+`sudo sbrain halt` closes it too, and `resume` opens it again if it was on. Changing Anthropic's address ranges (their page
+"IP addresses", section "Connectors") means editing them in `deploy/door/sbrain-door` and running `on` again.
+
 ## Network
 
-Nothing listens on a public interface:
+Nothing of sbrain listens on a public interface; Caddy, on 80 and 443, passes the live links and, once you open it,
+**The door**:
 - the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
 - the web cockpit binds `127.0.0.1:8792`, and `sudo sbrain cockpit expose` publishes it on your tailnet with
   `tailscale serve` (**Reach the cockpit over Tailscale**);

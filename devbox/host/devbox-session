@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The owner's sessions on the dev machine: each lives in tmux and outlives its connection.
+#   open <id> <dir> <cli> [args]   the session a terminal asked for: started once, then only attached to again
+#   attach <name>    list    plain <dir> <cli> [args]   no session around it
+set -euo pipefail
+. /etc/devbox/session.env 2>/dev/null || true
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.local/share/mise/shims:$PATH" LANG=C.UTF-8 COLORTERM=truecolor
+T=(tmux -L devbox -f /etc/devbox/tmux.conf)
+case ${1:-list} in
+  open)
+    id=$2; dir=$3; shift 3
+    # The same terminal is back after a lost connection. If its session ended meanwhile, starting it again would run
+    # the owner's command twice.
+    name=$("${T[@]}" list-sessions -F '#{@devbox_id} #{session_name}' 2>/dev/null | sed -n "s/^$id //p") || true
+    if [ -n "$name" ]; then exec "${T[@]}" attach-session -d -t "=$name"; fi
+    if [ -e "/run/devbox/$id" ]; then echo "The session ended while the connection was down."; exit 0; fi
+    [ -d "$dir" ] || { echo "$dir is not on the dev machine." >&2; exit 1; }
+    base=$(basename "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || echo "$dir")" | tr -c 'A-Za-z0-9\n' '-')
+    n=1; while "${T[@]}" has-session -t "=$base-$1-$n" 2>/dev/null; do n=$((n+1)); done
+    : > "/run/devbox/$id"
+    exec "${T[@]}" new-session -s "$base-$1-$n" -c "$dir" -- "$@" ';' set-option @devbox_id "$id" ;;
+  attach) exec "${T[@]}" attach-session -d -t "=$2" ;;
+  list) "${T[@]}" list-sessions -F "#{session_name}	#{?session_attached,open somewhere,waiting}	started #{t/p:session_created}" 2>/dev/null || true ;;
+  plain) cd "$2"; shift 2; exec "$@" ;;
+esac

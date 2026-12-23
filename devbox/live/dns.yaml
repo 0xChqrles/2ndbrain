@@ -1,0 +1,30 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: "Live links of the dev machine: *.<LiveDomain> points at it, and it can renew its own wildcard certificate."
+Parameters:
+  ZoneId: { Type: 'AWS::Route53::HostedZone::Id' }
+  LiveDomain: { Type: String, Description: 'For example live.example.com' }
+  Address: { Type: String, Description: 'Public IPv4 of the dev machine' }
+Resources:
+  Wildcard:
+    Type: AWS::Route53::RecordSet
+    Properties: { HostedZoneId: !Ref ZoneId, Name: !Sub '*.${LiveDomain}', Type: A, TTL: '300', ResourceRecords: [!Ref Address] }
+  # The machine's key can write one TXT record, the one that proves the domain to the certificate authority.
+  Renewer:
+    Type: AWS::IAM::User
+    Properties:
+      Policies:
+        - PolicyName: acme-challenge
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: ['route53:ListHostedZones', 'route53:ListHostedZonesByName', 'route53:GetChange'], Resource: '*' }
+              - { Effect: Allow, Action: 'route53:ListResourceRecordSets', Resource: !Sub 'arn:aws:route53:::hostedzone/${ZoneId}' }
+              - Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: !Sub 'arn:aws:route53:::hostedzone/${ZoneId}'
+                Condition:
+                  ForAllValues:StringEquals:
+                    route53:ChangeResourceRecordSetsNormalizedRecordNames: [!Sub '_acme-challenge.${LiveDomain}']
+                    route53:ChangeResourceRecordSetsRecordTypes: [TXT]
+Outputs:
+  Renewer: { Value: !Ref Renewer }

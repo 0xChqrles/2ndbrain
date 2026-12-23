@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Stands in for xclip, xsel and wl-paste/wl-copy: the clipboard is the Mac's, reached through devbox/mac/link.sh.
+S=/run/devbox/clip.sock; me=$(basename "$0"); mode=out; want=text
+[ -S "$S" ] || { echo "$me: the Mac's clipboard is not connected" >&2; exit 1; }
+[ "$me" = xclip ] && mode=in; [ "$me" = wl-copy ] && mode=in
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o|-out|--output) mode=out;; -i|-in|--input) mode=in;;
+    -l|--list-types) want=types;;
+    -t|-target|--type) shift; case ${1:-} in TARGETS) want=types;; image/png) want=png;; image/*) exit 1;; *) want=text;; esac;;
+    -selection|-sel) shift;;
+  esac; shift
+done
+ask() { python3 -c '
+import socket,sys,shutil
+s=socket.socket(socket.AF_UNIX); s.settimeout(15); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode()+b"\n")
+if sys.argv[2]=="copy": s.sendall(sys.stdin.buffer.read())
+s.shutdown(socket.SHUT_WR); f=s.makefile("rb"); n=0
+while b:=f.read(1<<16): n+=len(b); sys.stdout.buffer.write(b)
+sys.exit(0 if n or sys.argv[2]=="copy" else 1)' "$S" "$1"; }
+[ $mode = in ] && ask copy || { [ $mode = out ] && ask $want; }

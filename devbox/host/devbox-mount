@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# One folder of the owner's Mac at the same path here, read only, over this connection's stdin and stdout
+# (devbox/mac/link.sh). It disappears with the connection.
+set -euo pipefail
+dir=${1:?folder}
+fusermount3 -uz "$dir" 2>/dev/null || true
+[ -d "$dir" ] || sudo install -d -o "$(id -un)" "$dir"
+[ -z "$(ls -A "$dir")" ] || { echo "$dir holds files here: not mounting over them" >&2; exit 1; }
+exec sshfs -f -o passive,ro,auto_unmount,dir_cache=yes,dcache_timeout=2 ":$dir" "$dir"

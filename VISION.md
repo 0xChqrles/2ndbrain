@@ -3,6 +3,12 @@
 > Full original brief: [`docs/founding-brief.md`](docs/founding-brief.md), amended by the owner on 2026-12-04 (its
 > addendum wins over its original text). This page is the one-minute version.
 
+## Direction since 2026-12-23 (D-446)
+
+**An always-on dev machine that knows its owner.** Sessions run on the VPS, the CLIs the owner already uses are the
+interface, and sbrain gives every one of them three abilities: find a message, write in the owner's voice, send once.
+The organization described below is frozen and will be removed if nobody misses it. The principles stay.
+
 ## Purpose
 
 A personal AI organization that runs continuously alongside one person and **does everything that keeps them from

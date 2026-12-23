@@ -44,6 +44,8 @@ jobs:
           echo "SBRAIN_PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump" >> "$GITHUB_ENV"
           echo "SBRAIN_PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore" >> "$GITHUB_ENV"
       - run: sh -n deploy/provision.sh && sh -n deploy/deploy.sh && sh -n deploy/bin/sbrain
+      - run: for f in devbox/*.sh devbox/live/*.sh devbox/host/install.sh devbox/host/clip devbox/host/devbox-*; do bash -n "$f" || exit 1; done
+      - run: node --test devbox/live/live.test.ts
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm typecheck
       - run: pnpm lint

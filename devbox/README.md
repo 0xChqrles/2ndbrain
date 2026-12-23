@@ -10,6 +10,7 @@ from sbrain: another user, another volume, its own services. sbrain's halt, depl
 | `host/install.sh <user>` | VPS, root | `devbox-session` (tmux), `devbox-mount`, the clipboard commands |
 | `live/dns.yaml` | AWS | `*.<live domain>` and a key that can only renew its certificate |
 | `live/install.sh <user> <live domain> <address>` | VPS, root | the links: Caddy for HTTPS, `live.ts` to find servers and route |
+| `find.sh [<user@address> <key>]` | VPS and Mac, the owner | sbrain's find in all four CLIs (D-448) |
 | `mac/install.sh <user@address> <key> [project…]` | Mac | `claude`, `codex`, `agy`, `opencode` open on the VPS in the listed projects |
 
 `live/install.sh` needs Caddy with the `caddy-dns/route53` plugin at `/usr/local/bin/caddy`, the key in
@@ -25,6 +26,14 @@ there is one, must let them in too. The links are public: whoever has one can op
 - Paste a screenshot, or drag a file from the Desktop or Downloads: the paths are the same on both sides. Codex does
   not read a pasted image [ASSUMPTION: it reads the X11 clipboard itself]; drag the file instead.
 - Start a dev server in a project under `~/dev`: its link is up a second or two later. `live` lists them.
+
+## Find
+
+In any of the four CLIs, in any folder, on the VPS or the Mac: "what did Alice say about the release?". The MCP server
+`sbrain` gives two tools that only read: `message_find` (by person, place, subject or date) and `memory_get` (the
+thread around a message, or what is known about a person). Calling a CLI's `mcp list` shows whether it is connected.
+
+## Links
 
 A link is public. A project's first server gets `<project>-<suffix>`, the next ones `<project>-<port>-<suffix>`, a
 worktree's `<project>-<worktree>-<suffix>`. The agents' own ports never get one (`isAgent` in `live/live.ts`).

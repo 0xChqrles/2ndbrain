@@ -35,7 +35,7 @@ import { DRAFT_SEND_TYPES } from './actions.js';
 import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
 import { findMessages, memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT,
-  MESSAGE_FIND_DEFAULT, sessionScope, shownFile, THREAD_AROUND } from './memory.js';
+  MESSAGE_FIND_DEFAULT, sessionScope, shownFile, THREAD_AROUND, TOPIC_DEFAULT } from './memory.js';
 import { SHORT_LIST } from '../core/evidence.js';
 import { moment, situationAt } from './state.js';
 
@@ -46,6 +46,7 @@ export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-
 export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_state', 'message_find', 'memory_propose', 'action_submit',
   'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
+const READ_TOOLS: ReadonlySet<string> = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find'] satisfies McpToolName[]);
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -137,11 +138,13 @@ const MessageFindArgs = z.strictObject({
   conversation: z.string().min(1).optional()
     .describe('Which conversation: part of its title ("general" finds #general), its conversation key, or "dm" for '
       + 'direct messages.'),
-  query: z.string().min(1).optional().describe('Words that must all appear in the text.'),
+  query: z.string().min(1).optional().describe('Words of the message or of its subject. Messages that have them all come newest first; when '
+    + 'none does, the ones that have the most telling of them, best first.'),
+  match: z.enum(['all', 'any']).optional().describe('any: do not ask for every word of query, give the best matches (default all).'),
   since: z.string().min(1).optional().describe('From this day (YYYY-MM-DD, the owner\'s time zone) or this ISO time with its offset.'),
   until: z.string().min(1).optional().describe('Up to the end of this day (YYYY-MM-DD) or this ISO time with its offset.'),
   direction: z.enum(['in', 'out', 'any']).optional().describe('in: received; out: written by the owner; any (default).'),
-  limit: z.number().int().min(1).optional().describe(`How many messages (default ${MESSAGE_FIND_DEFAULT}; no maximum).`),
+  limit: z.number().int().min(1).optional().describe(`How many messages (default ${MESSAGE_FIND_DEFAULT}, ${TOPIC_DEFAULT} for best matches; no maximum).`),
   offset: z.number().int().min(0).optional().describe('Messages to skip: next_offset of the previous call, for the next page.'),
 });
 /** A line for the record: any length; the gate folds newlines to spaces (D-319). */
@@ -209,7 +212,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'memory_get',
     description: [
-      'Fetch one hit by the id memory_search or message_find returned: an event, a conversation message, a claim with its',
+      'Fetch one hit by the id a search returned (memory_search, message_find): an event, a conversation message, a claim with its',
       'evidence, or a knowledge/ file section (<path>#<section>; a bare path returns the whole file as indexed at HEAD). An',
       'event comes whole with its conversation, its attachments (path: the stored file, readable with your file tools; no',
       'path: status says why, skipped_kind being the owner\'s setting not to download that kind of file and dropped a',
@@ -237,9 +240,11 @@ const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'message_find',
     description: [
-      'Read the messages people sent, newest first: what someone said, the latest in a conversation, what came in on a',
-      'source or in a period, in one call. Every argument is optional and they combine. Use it, not memory_search, when',
-      'you know who or where: {from: "Alice", source: "slack"} is what Alice said on Slack; {conversation: "general",',
+      'Read the owner\'s messages (Slack, WhatsApp, Telegram, email, iMessage, Instagram, and their notes), newest first:',
+      'what someone said, the latest in a conversation, what was said about a subject, what came in on a source or in a',
+      'period, in one call. Every argument is optional and they combine:',
+      '{from: "Alice", source: "slack"} is what Alice said on Slack; {query: "release date rollback"} is what was said',
+      'about it; {conversation: "general",',
       'limit: 1} is the last message in #general; {from: "Alice", conversation: "dm"} is her direct messages. from takes',
       'the name the owner used, even a first name or a nickname: people lists everyone it may mean (name, profile, last',
       'message, sources), the latest first, and each message gives its author and profile. When people has several,',
@@ -249,7 +254,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'attachments (path: the stored file, readable with your file tools; no path: status says why, skipped_kind being',
       'the owner\'s setting not to download that kind of file, dropped a file the owner removed with its chat).',
       'next_offset pages further; note says why',
-      'nothing matched. Read-only.',
+      'nothing matched, or what to try. People write in several languages: try the subject in the other one before you',
+      'say there is nothing. A query alone leaves out the owner\'s chats with AI assistants and the news channels they',
+      'follow: name the source ("chatgpt", "claude", "telegram") to search those. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MessageFindArgs),
   },
@@ -477,7 +484,9 @@ export function createMcpServer(deps: McpDeps): Server {
       case 'ping':
         return rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+        return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema,
+          // Codex asks before every call of a tool that does not say it only reads.
+          ...(READ_TOOLS.has(name) ? { annotations: { readOnlyHint: true, openWorldHint: false } } : {}) })) });
       case 'tools/call': {
         const r = await callTool(session, id, params);
         if (deps.observe && 'result' in r) {
@@ -529,7 +538,8 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
       try {
-        const r = await findMessages(deps.sql, sessionScope(session), a.data,
+        const r = await findMessages(deps.sql, sessionScope(session),
+          { ...a.data, peopleOnly: a.data.query !== undefined && !a.data.source && !a.data.conversation && !a.data.from },
           { zone: await ownerZone(deps), dataDir: deps.dataDir ?? null });
         outcome(true, `messages=${r.messages.length} people=${r.people?.length ?? '-'}`);
         return rpcResult(id, toolText({ ok: true, ...r }));

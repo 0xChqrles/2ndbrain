@@ -498,6 +498,10 @@ interface Filter {
   keys?: readonly string[] | null;
   types?: readonly string[] | null;
   query?: string | null;
+  /** Any of these words, best first instead of by date (topicTerms). */
+  terms?: readonly { query: string; weight: number }[] | null;
+  /** Only what people wrote: no chat with an AI assistant, no broadcast channel. */
+  peopleOnly?: true | null;
   /** Events of this scope only. */
   scope?: string | null;
   since?: Date | null;
@@ -532,9 +536,18 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
   const and = <T>(v: T | null | undefined, frag: (x: T) => postgres.Fragment): postgres.Fragment =>
     (v === null || v === undefined ? empty : frag(v));
   const order = f.order === 'asc' ? sql`e.occurred_at, e.id` : sql`e.occurred_at DESC, e.id DESC`;
+  // The words of a topic, best first (topicTerms). Each word is its own index scan, so no text vector is read back; the
+  // stored size stands for the length (a long text holds more words by chance), and age counts for a little over half.
+  const terms = f.terms ?? null;
+  const from = terms === null ? sql`events e` : sql`(SELECT h.id, sum(w.weight) AS s
+      FROM unnest(${terms.map((t) => t.query)}::text[], ${terms.map((t) => t.weight)}::float8[]) AS w(q, weight)
+      JOIN events h ON h.tsv @@ w.q::tsquery GROUP BY h.id) hit JOIN events e ON e.id = hit.id`;
+  const pickOrder = terms === null ? order : sql`hit.s
+      * (0.4 + 0.6 * power(0.5, greatest(extract(epoch FROM now() - e.occurred_at), 0) / (90 * 86400.0)))
+      / (1 + 0.2 * ln(1 + pg_column_size(e.tsv) / 300.0)) DESC, e.occurred_at DESC, e.id DESC`;
   return sql<Row[]>`
-    WITH pick AS (
-      SELECT e.id FROM events e JOIN sources s ON s.id = e.source_id
+    WITH pick AS (SELECT p.id, row_number() OVER () AS rank FROM (
+      SELECT e.id FROM ${from} JOIN sources s ON s.id = e.source_id
       WHERE e.erased_at IS NULL AND s.status <> 'revoked' AND (${all}::boolean OR (e.domain = 'synthetic') = ${synthetic}::boolean)
         ${f.anyVersion ? empty : sql.unsafe(`AND ${LATEST}`)}
         ${and(f.authors, (x) => sql`AND e.author_id = ANY(${[...x]}::uuid[])`)}
@@ -543,6 +556,8 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
           AND result #>> '{conversation,key}' = ANY(${[...x]}::text[]))`)}
         ${and(f.types, (x) => sql`AND e.id IN (SELECT event_id FROM event_stages WHERE stage = 'normalize'
           AND result #>> '{conversation,type}' = ANY(${[...x]}::text[]))`)}
+        ${and(f.peopleOnly, () => sql`AND s.connector <> ALL(${[...AI_CHATS]}::text[]) AND NOT EXISTS (SELECT 1 FROM entity_aliases b
+          WHERE b.entity_id = e.author_id AND b.alias_kind = 'telegram_channel')`)}
         ${and(f.query, (x) => sql`AND e.tsv @@ plainto_tsquery('simple', unaccent_imm(${x}))`)}
         ${and(f.scope, (x) => sql`AND e.scope = ${x}`)}
         ${and(f.since, (x) => sql`AND e.occurred_at >= ${x}`)}
@@ -552,7 +567,7 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
         ${and(f.ids, (x) => sql`AND e.id = ANY(${[...x]}::uuid[])`)}
         ${and(f.before, (x) => sql`AND (e.occurred_at, e.id) < (${x.at}, ${x.id}::uuid)`)}
         ${and(f.after, (x) => sql`AND (e.occurred_at, e.id) > (${x.at}, ${x.id}::uuid)`)}
-      ORDER BY ${order} ${f.limit === null ? empty : sql`LIMIT ${f.limit}`} OFFSET ${f.offset ?? 0})
+      ORDER BY ${pickOrder} ${f.limit === null ? empty : sql`LIMIT ${f.limit}`} OFFSET ${f.offset ?? 0}) p)
     SELECT 'event' AS type, e.id::text, e.occurred_at AS "atTs",
       to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at, e.source_id AS source,
       jsonb_build_object('key', n.result #>> '{conversation,key}', 'type', n.result #>> '{conversation,type}',
@@ -563,7 +578,26 @@ async function selectMessages(sql: Db, scope: MemoryScope, f: Filter): Promise<R
       e.author_id::text AS "authorId", e.raw_id::text AS "rawId", e.direction, e.permalink, coalesce(e.text, '') AS text
     FROM pick JOIN events e ON e.id = pick.id LEFT JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
     LEFT JOIN entities a ON a.id = e.author_id LEFT JOIN entities p ON p.id = a.merged_into
-    ORDER BY ${order}`;
+    ORDER BY pick.rank`;
+}
+
+/** Best matches in one page: whole messages, and the first ones are the ones that count. */
+export const TOPIC_DEFAULT = 10;
+
+/** A word found in more messages than this says nothing about a topic ("the", "de", "message"). */
+const COMMON_WORD = 5_000;
+
+/**
+ * The words of a topic as search terms, the rare ones weighing more; a word matches with or without its final s. The
+ * words too common to tell anything are left out.
+ */
+async function topicTerms(sql: Db, query: string): Promise<{ query: string; weight: number }[]> {
+  const words = await sql<{ q: string; n: number }[]>`
+    SELECT t.q, (SELECT count(*)::int FROM (SELECT 1 FROM events e WHERE e.tsv @@ t.q::tsquery LIMIT ${COMMON_WORD + 1}) c) AS n
+    FROM (SELECT DISTINCT (quote_literal(stem) || ' | ' || quote_literal(stem || 's'))::tsquery::text AS q
+      FROM (SELECT CASE WHEN length(word) >= 5 THEN regexp_replace(word, 's$', '') ELSE word END AS stem
+        FROM unnest(tsvector_to_array(to_tsvector('simple', unaccent_imm(${query})))) AS word WHERE word !~ '\\\\') s) t`;
+  return words.filter((w) => w.n > 0 && w.n <= COMMON_WORD).map((w) => ({ query: w.q, weight: Math.log(1 + 1e6 / w.n) }));
 }
 
 /** Rows made whole: their files (with the local path), their thread's size and their author's profile. */
@@ -625,6 +659,9 @@ async function instant(sql: Db, when: string | Date, zone: string, edge: 'start'
   throw new RangeError(`not a date (YYYY-MM-DD) or an ISO time with its offset: ${w.slice(0, 40)}`);
 }
 
+/** The connectors of the owner's exported chats with AI assistants. */
+const AI_CHATS = ['chatgpt_export', 'claude_export'] as const;
+
 export interface FindQuery {
   /** A person: a name as the owner says it, an account, a people/ profile path or an entity id (resolveFrom). */
   from?: string | undefined;
@@ -634,8 +671,12 @@ export interface FindQuery {
   source?: string | readonly string[] | undefined;
   /** A conversation key, part of its title, or `dm`. */
   conversation?: string | undefined;
-  /** Words that must all appear. */
+  /** Words that must all appear (`match: 'any'`: a topic, the best match first). */
   query?: string | undefined;
+  /** Default `all`, which falls back to `any` when no message holds every word. */
+  match?: 'all' | 'any' | undefined;
+  /** Leave out the owner's chats with AI assistants and the broadcast channels they follow: both drown what people said. */
+  peopleOnly?: boolean | undefined;
   /** Only events of this scope (`main`, `project:<slug>`: routed to a project, D-326). */
   scope?: string | undefined;
   /** From the start of a local date, or an instant. */
@@ -657,7 +698,9 @@ export interface FindResult {
   messages: FoundMessage[];
   /** The offset of the next page; null when this one is the last. */
   next_offset: number | null;
-  /** Why nothing came back, when nothing did. */
+  /** How `query` matched: every word (newest first), or some of them (best first). Absent without `query`. */
+  matched?: 'all' | 'any';
+  /** Why nothing came back, when nothing did; or what to try when little did. */
   note?: string;
 }
 
@@ -695,7 +738,7 @@ async function conversationsNamed(sql: Db, c: string): Promise<{ keys: string[] 
 export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o: { zone?: string; dataDir?: string | null } = {})
   : Promise<FindResult> {
   const zone = o.zone ?? 'UTC';
-  const limit = Math.max(1, Math.floor(q.limit ?? MESSAGE_FIND_DEFAULT));
+  let limit = Math.max(1, Math.floor(q.limit ?? MESSAGE_FIND_DEFAULT));
   const offset = Math.max(0, Math.floor(q.offset ?? 0));
   const since = q.since === undefined ? null : await instant(sql, q.since, zone, 'start');
   const until = q.until === undefined ? null : await instant(sql, q.until, zone, 'end');
@@ -728,12 +771,30 @@ export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o:
     if (c.list.length) out.conversations = c.list;
     if (keys !== null && keys.length === 0) return none(`no conversation key or title matches "${q.conversation}"`);
   }
-  const rows = await selectMessages(sql, scope, { authors, sources, keys, types, query: q.query?.trim() || null,
-    scope: q.scope ?? null, since, until,
-    direction: q.direction === 'in' || q.direction === 'out' ? q.direction : null, order: 'desc', limit: limit + 1, offset });
+  const query = q.query?.trim() || null;
+  const filter: Filter = { authors, sources, keys, types, scope: q.scope ?? null, since, until,
+    peopleOnly: q.peopleOnly || null,
+    direction: q.direction === 'in' || q.direction === 'out' ? q.direction : null, order: 'desc', limit: limit + 1, offset };
+  let rows = query !== null && q.match === 'any' ? [] : await selectMessages(sql, scope, { ...filter, query });
+  if (query !== null) {
+    out.matched = 'all';
+    // No message holds every word: the ones that hold the most telling of them. A later page follows the first one's way.
+    const any = q.match === 'any' || (rows.length === 0
+      && (offset === 0 || (await selectMessages(sql, scope, { ...filter, query, limit: 1, offset: 0 })).length === 0));
+    if (any) {
+      out.matched = 'any';
+      const terms = await topicTerms(sql, query);
+      if (terms.length === 0) return none('no message has any of these words, or they are all too common: try other words');
+      if (q.limit === undefined) limit = TOPIC_DEFAULT;
+      rows = await selectMessages(sql, scope, { ...filter, terms, limit: limit + 1 });
+    }
+  }
   const messages = await decorate(sql, scope, rows.slice(0, limit), o.dataDir ?? null);
   return { ...out, messages, next_offset: rows.length > limit ? offset + limit : null,
-    ...(messages.length === 0 ? { note: offset > 0 ? 'no more messages' : 'no message matches all of these arguments' } : {}) };
+    ...(messages.length === 0 ? { note: offset > 0 ? 'no more messages' : 'no message matches all of these arguments' }
+      : out.matched === 'any' && q.match !== 'any' ? { note: 'no message has all of these words: these have some of them, the best match first' }
+      : out.matched === 'all' && offset === 0 && messages.length < 3
+        ? { note: 'few messages have all of these words: match "any" finds more on the subject' } : {}) };
 }
 
 /**

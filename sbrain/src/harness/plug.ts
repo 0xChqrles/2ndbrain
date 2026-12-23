@@ -175,10 +175,12 @@ export function turnActivation(t: TurnRecord): string {
 // ─────────────────────────────── the stdio bridge ───────────────────────────────
 
 /** What `sbrain mcp` gives outside a connected project: the owner's messages, from any CLI in any folder (D-448). */
-export const FIND_TOOLS = ['message_find', 'memory_get'] as const;
+export const FIND_TOOLS = ['about_owner', 'message_find', 'memory_get'] as const;
 export const FIND_INSTRUCTIONS = [
   'sbrain holds the owner\'s own messages: Slack, WhatsApp, Telegram, email, iMessage, Instagram, and their notes.',
-  'Use it whenever the owner mentions what a person said, asked, sent or decided, or a message they do not quote in full,',
+  'For a question about the owner or the people in their life, call about_owner first: it returns their timeline and their',
+  'people, already worked out; then memory_get on a person\'s page; search messages only for a detail those leave out.',
+  'Use message_find whenever the owner mentions what a person said, asked, sent or decided, or a message they do not quote in full,',
   'before you ask them to paste it: message_find finds the messages, memory_get(id) reads the whole thread around one, and',
   'memory_get(profile) what is known about its author. Read the thread before you say what someone meant. Answer with who',
   'said it, when (the owner\'s time) and the words that matter, with the link when there is one, and say plainly when',

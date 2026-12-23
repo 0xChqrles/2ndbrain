@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/core/db.js';
-import { createDoor, DAILY_STOP, INSTRUCTIONS, LEGACY, MODERN } from '../src/door/main.js';
+import { createDoor, DAILY_STOP, INSTRUCTIONS, RULES, LEGACY, MODERN } from '../src/door/main.js';
 import { localTime, PAGE_MAX } from '../src/door/view.js';
 import { MCP_TOOLS } from '../src/gate/mcp.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -124,11 +124,11 @@ describe('the door', () => {
     expect(await status(next)).toBe(401);
   });
 
-  it('lists two reading tools and knows no other, on both protocol generations', async () => {
+  it('lists three reading tools, the life pages first, and knows no other, on both protocol generations', async () => {
     const list = JSON.parse((await rpc('tools/list')).body).result.tools as { name: string; annotations: object; description: string }[];
-    expect(list.map((t) => t.name)).toEqual(['message_find', 'memory_get']);
-    for (const t of list) { expect(t.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false }); expect(t.description).toContain(INSTRUCTIONS); }
-    for (const name of [...MCP_TOOLS.filter((t) => t !== 'message_find' && t !== 'memory_get'), 'constructor', '__proto__', '']) {
+    expect(list.map((t) => t.name)).toEqual(['about_owner', 'memory_get', 'message_find']);
+    for (const t of list) { expect(t.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false }); expect(t.description).toContain(RULES); }
+    for (const name of [...MCP_TOOLS.filter((t) => t !== 'message_find' && t !== 'memory_get' && t !== 'about_owner'), 'constructor', '__proto__', '']) {
       expect(await tool(name)).toEqual({ rpc_error: { code: -32602, message: 'unknown tool' } });
     }
     expect(queries).toBe(0);
@@ -279,6 +279,25 @@ describe('the door', () => {
       await expect(door`SELECT 1 FROM set_aside`).rejects.toThrow('permission denied');
       await db.sql`SELECT event_put_back(ARRAY[${id['m31']!}]::uuid[])`;
       expect(await tool('memory_get', { id: id['m31'] })).toMatchObject({ text: 'message number 31 about the boat' });
+    });
+
+    it('gives the life pages whole, with the pages of the people they name (D-452)', async () => {
+      expect(await tool('about_owner')).toMatchObject({ error: 'not_found' });
+      const page = (path: string, text: string, section = 0) => db.sql`INSERT INTO knowledge_files (path, section, heading, text, entity_id, scope, commit, changed_at)
+        VALUES (${path}, ${section}, NULL, ${text}, NULL, 'main', ${'a'.repeat(40)}, now())`;
+      await page('life/me.md', `# Me\n\n${'word '.repeat(6_000)}`);
+      await page('life/me.md', '## Timeline\n\n- 2024: met Dana Petit. Code FR14 2004 1010 0505 0001 3M02 606', 1);
+      await page('life/relations.md', '# Who counts\n\n- Dana Petit, a friend.');
+      await page('life/2025.md', '# 2025');
+      await page('people/zed.md', '# Zed Nobody');
+      const r = await tool('about_owner');
+      expect(r['pages'].map((p: { id: string }) => p.id)).toEqual(['life/me.md', 'life/relations.md']);
+      expect(r['pages'][0].text.length).toBeGreaterThan(30_000);
+      expect(r['pages'][0].text).toContain('met Dana Petit');
+      expect(r['pages'][0].text).not.toContain('FR14 2004');
+      expect(r).toMatchObject({ more: ['life/2025.md'], profiles: [{ name: 'Dana Petit', id: 'people/dana.md' }] });
+      expect(await tool('memory_get', { id: 'life/2025.md' })).toMatchObject({ type: 'page', text: '# 2025' });
+      expect(await tool('about_owner', { path: 'USER.md' })).toEqual({ error: 'invalid_arguments' });
     });
 
     it('still finds a fresh message by a year or a product name', async () => {

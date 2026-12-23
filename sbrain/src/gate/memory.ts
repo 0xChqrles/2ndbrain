@@ -351,6 +351,28 @@ async function profileHeads(sql: Db, scope: MemoryScope): Promise<ProfileHead[]>
   });
 }
 
+/** The pages every conversation about the owner starts from (D-452): who they are and their timeline, then who counts. */
+export const LIFE_PAGES = ['life/me.md', 'life/relations.md'] as const;
+
+export interface Life {
+  pages: { path: string; changed_at: string; text: string }[];
+  /** The other pages of life/ (a year in detail…), for memory_get. */
+  more: string[];
+  /** The profile of each person the pages name. */
+  profiles: { name: string; path: string }[];
+}
+
+/** `about_owner` (D-452): the owner's life pages, whole, and where to read further. No search and no model: three reads. */
+export async function aboutOwner(sql: Db, scope: MemoryScope): Promise<Life> {
+  const files = (await Promise.all(LIFE_PAGES.map((p) => memoryGetFile(sql, scope, p)))).filter((f) => f !== null);
+  const pages = files.map((f) => ({ path: f.path, changed_at: f.changed_at, text: shownFile(f).text }));
+  if (pages.length === 0) return { pages, more: [], profiles: [] };
+  const others = await sql<{ path: string }[]>`SELECT DISTINCT path FROM knowledge_files WHERE path LIKE 'life/%' ORDER BY path`;
+  const said = ` ${foldWords(pages.map((p) => p.text).join(' ')).join(' ')} `;
+  const profiles = (await profileHeads(sql, scope)).filter((h) => h.spellings.map((s) => foldWords(s).join(' ')).some((s) => s.length >= 3 && said.includes(` ${s} `)));
+  return { pages, more: others.map((o) => o.path).filter((p) => !pages.some((x) => x.path === p)), profiles: profiles.map((h) => ({ name: h.title, path: h.path })) };
+}
+
 /** Each id's whole merge tree: its survivor (the root, followed at any depth) and everyone merged into it. */
 async function mergeTrees(sql: Db, ids: readonly string[]): Promise<Map<string, { root: string; name: string; owner: boolean; members: string[] }>> {
   const valid = [...new Set(ids.map((i) => i.toLowerCase()).filter((i) => UUID_RE.test(i)))];

@@ -1,4 +1,4 @@
--- The door's database login (D-449): peer login over the local socket, SELECT on what its two tools read, nothing else.
+-- The door's database login (D-449): peer login over the local socket, SELECT on what its three tools read, nothing else.
 -- Run as postgres by deploy/door/install.sh at every deploy (a restore drops grants). -v db=<database> -v owner=<owner role>
 \set ON_ERROR_STOP 1
 SELECT 'CREATE ROLE sbrain_door' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sbrain_door') \gexec

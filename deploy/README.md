@@ -530,7 +530,7 @@ method **API key**, paste the key, send as **Authorization: Bearer**. (An older 
 header `authorization` with the value `Bearer <key>`.) Ask for "the blue bicycle" on the phone, typed, then by voice.
 When it answers, `sudo sbrain-door trial off` and it answers for real.
 
-Then, in Claude: both sbrain tools **Always allow**; every tool of the other connectors that writes or sends (mail,
+Then, in Claude: the three sbrain tools **Always allow**; every tool of the other connectors that writes or sends (mail,
 drive, calendar, Slack) **Needs approval**, because a message someone sent you could try to steer Claude into using them.
 
 | | |

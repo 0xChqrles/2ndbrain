@@ -30,8 +30,8 @@ there is one, must let them in too. The links are public: whoever has one can op
 ## Find
 
 In any of the four CLIs, in any folder, on the VPS or the Mac: "what did Alice say about the release?". The MCP server
-`sbrain` gives two tools that only read: `message_find` (by person, place, subject or date) and `memory_get` (the
-thread around a message, or what is known about a person). Calling a CLI's `mcp list` shows whether it is connected.
+`sbrain` gives three tools that only read: `about_owner` (your life pages: start there), `message_find` (by person,
+place, subject or date) and `memory_get` (the thread around a message, or what is known about a person). Calling a CLI's `mcp list` shows whether it is connected.
 
 ## Links
 

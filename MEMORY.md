@@ -35,6 +35,7 @@ knowledge/
   USER.md                 # ## Essentials is the owner card, other sections stay searchable
   MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
   STYLE.md                # the owner's writing voice, for the Writer
+  life/me.md  life/relations.md  life/<year>.md   # what every conversation about the owner starts from (about_owner, D-452)
   journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
   people/<name>.md        # one profile per known person, linked accounts or a cited mention (D-397)

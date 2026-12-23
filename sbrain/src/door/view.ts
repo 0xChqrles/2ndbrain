@@ -1,13 +1,13 @@
-// What the door's two tools return (D-449): the gate's own reading (gate/memory.ts), rebuilt field by field so nothing
+// What the door's three tools return (D-449): the gate's own reading (gate/memory.ts), rebuilt field by field so nothing
 // new leaks when that shape grows: no file path, no hash, no attachment id, no agent conversation, no claim. Texts are
 // masked (door/mask.ts), then cut; times are the owner's local ones, for an answer said aloud.
 
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
-import { findMessages, memoryGet, memoryGetFile, shownFile, THREAD_AROUND, type FoundMessage } from '../gate/memory.js';
+import { aboutOwner, findMessages, memoryGet, memoryGetFile, shownFile, THREAD_AROUND, type FoundMessage } from '../gate/memory.js';
 import { masked } from './mask.js';
 
-export const DOOR_TOOLS = ['message_find', 'memory_get'] as const;
+export const DOOR_TOOLS = ['about_owner', 'memory_get', 'message_find'] as const;
 export type DoorTool = (typeof DOOR_TOOLS)[number];
 
 export const PAGE_MAX = 20;
@@ -21,7 +21,7 @@ export const FILE_COST = 20;
 
 const SCOPE = { domain: 'personal' };
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const FILE = /^(?:people|projects|topics)\/[^\s#\\]+\.md(?:#\d+)?$/;
+const FILE = /^(?:life|people|projects|topics)\/[^\s#\\]+\.md(?:#\d+)?$/;
 const PERMALINK_HOSTS = /^(?:t\.me|mail\.google\.com|(?:[a-z0-9-]+\.)+slack\.com|claude\.ai|chatgpt\.com)$/;
 
 export const FindArgs = z.strictObject({
@@ -39,8 +39,9 @@ export const FindArgs = z.strictObject({
   limit: z.number().int().min(1).optional().describe(`How many messages, ${PAGE_MAX} at most.`),
   offset: z.number().int().min(0).max(1_000_000).optional().describe('next_offset of the previous answer, for the next page.'),
 });
+export const AboutArgs = z.strictObject({});
 export const GetArgs = z.strictObject({
-  id: z.string().min(1).max(300).describe('A message\'s id, or a profile path (people/….md) from message_find.'),
+  id: z.string().min(1).max(300).describe('A page (life/….md, people/….md) named by about_owner or message_find, or a message\'s id.'),
   from_char: z.number().int().min(0).optional().describe('next_char of the previous answer, for the rest of a long text.'),
 });
 
@@ -117,6 +118,16 @@ export async function find(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
   }
 }
 
+/** The owner's life pages, whole: the first answer to any question about them (D-452). */
+export async function about(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
+  if (!AboutArgs.safeParse(raw).success) return refused('invalid_arguments');
+  const life = await aboutOwner(sql, SCOPE);
+  if (life.pages.length === 0) return refused('not_found', 'these pages are not written yet: use memory_get on people/ pages and message_find');
+  return { ok: true, cost: FILE_COST * life.pages.length, ids: [], body: {
+    pages: life.pages.map((p) => ({ id: p.path, written_at: localTime(p.changed_at, c.zone), text: masked(p.text) })),
+    more: life.more, profiles: life.profiles.map((p) => ({ name: label(p.name), id: p.path })) } };
+}
+
 /** A long text's piece from `from`, and where the next one starts. */
 function piece(text: string, from: number): Record<string, unknown> {
   const end = from + TEXT_CHARS;
@@ -130,7 +141,7 @@ export async function get(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
   if (FILE.test(id)) {
     const f = await memoryGetFile(sql, SCOPE, id);
     if (!f) return refused('not_found');
-    return { ok: true, cost: FILE_COST, ids: [], body: { type: 'profile', id: f.id, written_at: localTime(f.changed_at, c.zone), ...piece(masked(shownFile(f).text), from) } };
+    return { ok: true, cost: FILE_COST, ids: [], body: { type: 'page', id: f.id, written_at: localTime(f.changed_at, c.zone), ...piece(masked(shownFile(f).text), from) } };
   }
   if (!UUID.test(id)) return refused('not_found');
   // The gate still reads a disconnected source's message by its id; the door does not.
@@ -152,6 +163,7 @@ export async function get(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
 export function trial(tool: DoorTool): Answer {
   const m = { id: '00000000-0000-4000-8000-000000000001', at: '2026-01-02T10:30:00+01:00', source: 'trial', conversation: { key: 'trial', type: 'dm', title: 'Trial' },
     thread_size: 1, author: 'Camille Trial', profile: null, direction: 'in', permalink: null, text: 'The blue bicycle is ready, come on Thursday at 6 pm.' };
+  if (tool === 'about_owner') return { ok: true, cost: 0, ids: [], body: { note: 'trial mode: invented', pages: [{ id: 'life/me.md', text: '# Camille Trial\n\n- 2026: learns to ride a blue bicycle.' }], more: [], profiles: [] } };
   return { ok: true, cost: 0, ids: [], body: tool === 'message_find'
     ? { note: 'trial mode: this one message is invented', messages: [m], next_offset: null } : { type: 'message', ...m, note: 'trial mode: invented', thread: [], thread_whole: true } };
 }

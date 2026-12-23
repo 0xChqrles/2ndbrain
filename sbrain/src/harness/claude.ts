@@ -402,7 +402,7 @@ export function toolLabel(name: string, input: unknown): string | undefined {
 }
 
 /** sbrain's own tools in the owner's words (the live thread page, D-434). */
-const SBRAIN_LABELS: Readonly<Record<string, string>> = { message_find: 'Looking up messages', memory_search: 'Searching the memory',
+const SBRAIN_LABELS: Readonly<Record<string, string>> = { message_find: 'Looking up messages', about_owner: 'Reading about you', memory_search: 'Searching the memory',
   memory_get: 'Reading a message and its thread', memory_state: 'Checking where things stand', memory_propose: 'Noting something to remember',
   message_draft: 'Writing a draft', message_send: 'Handing over the draft', action_submit: 'Taking an action', mission_start: 'Starting a mission',
   notify_owner: 'Leaving a note', handoff: 'Handing the work over' };

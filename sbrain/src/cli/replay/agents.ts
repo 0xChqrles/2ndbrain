@@ -32,7 +32,7 @@ export interface AgentCassette {
 
 export interface ObservedCall { sessionId: string; tool: string; args: Record<string, unknown>; ok: boolean; result: unknown }
 
-const READS = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find']);
+const READS = new Set(['memory_search', 'memory_get', 'memory_state', 'message_find', 'about_owner']);
 
 export const agentsDirOf = (cassetteDir: string): string => join(cassetteDir, 'agents');
 

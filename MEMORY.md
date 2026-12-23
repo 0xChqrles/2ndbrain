@@ -751,6 +751,10 @@ knowledge-repo rewrite are superseded.
      when it shows no fragment. *As built (D-309):* the cross-vendor reviewer's run is the activation (`reviewer`,
      `mission`, the mission's id), so that wipe covers its output too.
 
+  8. *As built (D-347, D-450):* the lines of `knowledge/` go too, in every page but `SOUL.md`: those that show the text,
+     and those that stand on the forgotten record with at most four others. A statement many records carry loses the id and
+     is listed for the owner. Git history keeps the old text.
+
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.
   Delivered Telegram messages are residue: they are counted and named, not deleted.

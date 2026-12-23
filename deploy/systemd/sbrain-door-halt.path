@@ -1,0 +1,9 @@
+# `sudo sbrain halt` closes the door too, without the database (ACTIONS.md §9.8).
+[Unit]
+Description=Watch for sbrain's halt, for the door
+
+[Path]
+PathExists=/run/sbrain/halt/HALT
+
+[Install]
+WantedBy=paths.target

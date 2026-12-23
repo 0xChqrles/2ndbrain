@@ -7,7 +7,7 @@
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -383,6 +383,33 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(await scan(db.sql, m)).toEqual([]);
     const [ix] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM knowledge_files WHERE path = ${note}`;
     expect(ix?.n).toBeGreaterThan(0);
+  });
+
+  it('forget reaches the standing pages: profiles, topics, USER.md and all of MEMORY.md (D-450)', async () => {
+    const m = `${MARK}page`;
+    const k = mkdtempSync(join(tmpdir(), 'forget-pages-'));
+    expect(ensureKnowledgeRepo(k).error).toBeNull();
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:page:${m}`}, 1, now(), 'sim:page:1', ${`The ${m} results came back this morning.`}, '\\x00', 'external') RETURNING id`;
+    const id = e!.id;
+    const others = Array.from({ length: 8 }, () => randomUUID());
+    const page = [`# Zoe`, `- Works at the bakery. · evidence ${others[0]}`, `- Had tests done. · evidence ${id}`, `- Told by two. · evidence ${others[0]} ${id} · state {"a":1}`,
+      `- A friend for years. · evidence ${[...others, id].join(' ')} · closes ${others[1]}`, `- "The ${m} RESULTS  came back this morning."`, 'The end.'].join('\n');
+    mkdirSync(join(k, 'people'), { recursive: true });
+    mkdirSync(join(k, 'topics'), { recursive: true });
+    for (const f of ['people/zoe.md', 'topics/health.md', 'USER.md', 'MEMORY.md']) writeFileSync(join(k, f), page);
+    writeFileSync(join(k, 'SOUL.md'), page);
+    await commitPaths(k, ['people/zoe.md', 'topics/health.md', 'USER.md', 'MEMORY.md', 'SOUL.md'], 'pages');
+    const lines: string[] = [];
+    const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+    expect(await runForget(['event', id, '--confirm'], db.sql, deps, io, { knowledgeDir: k })).toBe(0);
+    const left = [`# Zoe`, `- Works at the bakery. · evidence ${others[0]}`, '[forgotten]', '[forgotten]', `- A friend for years. · evidence ${others.join(' ')} · closes ${others[1]}`,
+      '[forgotten]', 'The end.'].join('\n');
+    for (const f of ['people/zoe.md', 'topics/health.md', 'USER.md', 'MEMORY.md']) expect(readFileSync(join(k, f), 'utf8'), f).toBe(left);
+    expect(readFileSync(join(k, 'SOUL.md'), 'utf8')).toBe(page);
+    expect(lines.join('\n')).toMatch(/4 line\(s\) rest on other messages too.*people\/zoe\.md:5/);
+    rmSync(k, { recursive: true, force: true });
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

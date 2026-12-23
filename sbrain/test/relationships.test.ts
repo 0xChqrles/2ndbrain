@@ -85,7 +85,7 @@ it('coalesces reverse edges, follows identity merges and drops forgotten facts',
   expect(readFileSync(join(wt, pairPath(pair)), 'utf8').match(/Supported/g)).toHaveLength(1);
   expect(() => storePairs(wt, [fact], new Map())).toThrow('citation');
   expect(() => storePairs(wt, [{ ...fact, pair: [pair[0], pair[0]] }], dates)).toThrow('self');
-  expect(redactNotes(wt, [id])).toEqual([pairPath(pair)]);
+  expect(redactNotes(wt, [], [id]).changed).toEqual([pairPath(pair)]);
   expect(storePairs(wt, [], dates)).toBe(0);
   expect(existsSync(join(wt, pairPath(pair)))).toBe(false);
 });

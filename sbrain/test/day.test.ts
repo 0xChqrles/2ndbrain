@@ -535,7 +535,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     const original = readFileSync(join(dir, path), 'utf8');
     const evidence = / · evidence ([a-f0-9-]+)/.exec(original)?.[1];
     expect(evidence).toBeTruthy();
-    expect(redactNotes(dir, [evidence!])).toEqual([path]);
+    expect(redactNotes(dir, [evidence!]).changed).toEqual([path]);
     expect(readFileSync(join(dir, path), 'utf8')).not.toContain('Fusilli');
   });
 
@@ -575,7 +575,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     expect((await view(now)).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'closed', closedBy: { day: '2026-12-08' } });
     expect((await view(new Date('2026-12-08T09:00:00Z'))).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'open' });
     // The answer is erased: the line goes, and the condition is open again.
-    expect(redactNotes(dir, [answer])).toEqual(['journal/2026/2026-12-08.md']);
+    expect(redactNotes(dir, [answer]).changed).toEqual(['journal/2026/2026-12-08.md']);
     await commitPaths(dir, ['journal/2026/2026-12-08.md'], 'Forget');
     await reindex(db.sql, dir);
     expect((await view(now)).entries.find((e) => e.mark?.waits)).toMatchObject({ status: 'open', closedBy: null });

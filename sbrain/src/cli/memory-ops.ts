@@ -202,6 +202,9 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
     + `${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s), ${c.quick_answers} quick answer(s); `
     + `${c.drafts} draft(s); `
     + `${c.notes} note(s) redacted${c.notes > 0 ? ' (committed by serve\'s commit queue)' : ''}.`);
+  if (r.kept.length > 0) {
+    io.out(`${r.kept.length} line(s) rest on other messages too and stay, without this one: read them and delete what should go: ${r.kept.join(', ')}`);
+  }
   if (contexts > 0) io.out(`${contexts} Claude Code project context file(s) removed: rebuilt at the next session start.`);
   if (c.telegram_residue > 0) {
     io.out(`${c.telegram_residue} delivered Telegram message(s) showed this content and were not deleted: delete them in the chat.`);

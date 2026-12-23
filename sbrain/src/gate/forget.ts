@@ -8,8 +8,8 @@
 //                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults, 0034
 //                approvals, 0042 Writer drafts) deletes and wipes, the lessons of the owner's draft reviews about a
 //                forgotten person or copying a fragment go (D-353; 0044 deletes those of a forgotten event's thread),
-//                redactNotes replaces the lines of the knowledge repository's notes (and of the indexes' "To check"
-//                sections, where the web cockpit's flags go) that copy a forgotten fragment, and the commit goes through
+//                redactNotes replaces the lines of the knowledge repository (every page, D-450) that copy a forgotten fragment or
+//                stand on a forgotten record, and the commit goes through
 //                the commit queue (D-347), in the same transaction, the owner's flags and corrections from the web
 //                cockpit (knowledge_feedback, issue #103) lose the texts that show a fragment or name a forgotten id, the
 //                quick answers (runs trigger `quick`, D-428; 0052 forget_quick_answers) lose their text and question when
@@ -24,6 +24,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db, Sql } from '../core/db.js';
+import { SHORT_LIST } from '../core/evidence.js';
 import { audit, invalidateProposal, type GateDeps } from './gateway.js';
 
 export const FORGET_KINDS = ['event', 'claim', 'source', 'person'] as const;
@@ -136,68 +137,83 @@ function noteFiles(dir: string, rel = ''): string[] {
   return out;
 }
 
-/** The indexes (MEMORY.md, projects/<slug>/PROJECT.md) whose "## To check" lines are scanned too (issue #103). */
-function indexFiles(dir: string): string[] {
-  const out = existsSync(join(dir, 'MEMORY.md')) ? ['MEMORY.md'] : [];
-  let projects;
+/** The standing pages: every other Markdown file (USER.md, MEMORY.md, people/, topics/, projects/…; D-450), never SOUL.md, the owner's own. */
+function standingFiles(dir: string, rel = ''): string[] {
+  let entries;
   try {
-    projects = readdirSync(join(dir, 'projects'), { withFileTypes: true });
+    entries = readdirSync(join(dir, rel), { withFileTypes: true });
   } catch {
-    return out;
+    return [];
   }
-  for (const p of projects) {
-    if (p.isDirectory() && !p.name.startsWith('.') && existsSync(join(dir, 'projects', p.name, 'PROJECT.md'))) {
-      out.push(`projects/${p.name}/PROJECT.md`);
-    }
-  }
-  return out;
-}
-
-/** Whether line `i` of an index lies in its `## To check` section (fences ignored: the indexes have none there). */
-function toCheckLines(lines: readonly string[]): boolean[] {
-  let inside = false;
-  return lines.map((l) => {
-    const h = /^##[ \t]+(.+?)[ \t#]*$/.exec(l);
-    if (h) inside = /^to check$/i.test(h[1]?.trim() ?? '');
-    return inside && !h;
+  return entries.flatMap((e) => {
+    if (e.name.startsWith('.') || (rel === '' && (e.name === 'SOUL.md' || e.name === 'inbox'))) return [];
+    const path = rel === '' ? e.name : `${rel}/${e.name}`;
+    return e.isDirectory() ? standingFiles(dir, path) : e.isFile() && e.name.endsWith('.md') ? [path] : [];
   });
 }
 
+/** In a standing page a shorter message ("on arrive") would take unrelated statements with it; there, its id finds its lines. */
+const TELLING = 20;
+const CITED = / · evidence ((?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[ ]?)+)/gi;
+
 /**
- * Replaces every line of the notes in `dir` (the working tree) that shows one of `fragments` with `[forgotten]`, as
- * redact_lines does for briefs (D-212): whitespace runs collapsed, lower-cased. In the indexes, only the lines of the
- * "## To check" section are scanned: the web cockpit's flags copy the owner's words there (issue #103). Returns the
- * paths changed, relative.
+ * A standing page's line without the forgotten records: whole when it neither shows nor cites one; `[forgotten]` when it
+ * shows one's text, or when at most SHORT_LIST records carry it and one is forgotten; otherwise without their ids: a
+ * statement hundreds of messages carry is not the forgotten one's copy. `kept` marks those, for the owner to read.
  */
-export function redactNotes(dir: string, fragments: readonly string[]): string[] {
-  if (fragments.length === 0 || !existsSync(dir)) return [];
+export function redactLine(line: string, fragments: readonly string[], ids: ReadonlySet<string>): { line: string; kept: boolean } {
+  const cited = [...line.matchAll(CITED)].flatMap((m) => m[1]!.trim().toLowerCase().split(/ +/));
+  const hit = cited.filter((c) => ids.has(c));
+  // Compared without the citations: megabytes of ids are no text.
+  const said = line.replace(CITED, '').replace(/\s+/g, ' ').toLowerCase();
+  if (fragments.some((f) => f.length >= TELLING && said.includes(f)) || (hit.length > 0 && (cited.length <= SHORT_LIST || hit.length === cited.length))) return { line: FORGOTTEN, kept: false };
+  if (hit.length === 0) return { line, kept: false };
+  return { kept: true, line: line.replace(CITED, (_, list: string) => {
+    const left = list.trim().split(/ +/).filter((c) => !ids.has(c.toLowerCase()));
+    return left.length ? ` · evidence ${left.join(' ')}${list.endsWith(' ') ? ' ' : ''}` : '';
+  }) };
+}
+
+/**
+ * Takes the forgotten records out of the repository's working tree. Notes, journal, relationships and archive: every
+ * line that shows one of `fragments` or names one of `events` becomes `[forgotten]`, as redact_lines does for briefs
+ * (D-212): whitespace runs collapsed, lower-cased. The standing pages: redactLine (D-450). Returns the paths changed,
+ * relative, and the lines that still stand on other records (`path:line`).
+ */
+export function redactNotes(dir: string, fragments: readonly string[], events: readonly string[] = []): { changed: string[]; kept: string[] } {
+  const all = [...fragments, ...events];
   const changed: string[] = [];
-  const indexes = new Set(indexFiles(dir));
-  for (const path of [...noteFiles(dir), ...indexes]) {
+  const kept: string[] = [];
+  if (all.length === 0 || !existsSync(dir)) return { changed, kept };
+  const ids = new Set(events.map((e) => e.toLowerCase()));
+  const notes = new Set(noteFiles(dir));
+  for (const path of new Set([...notes, ...standingFiles(dir)])) {
     const text = readFileSync(join(dir, path), 'utf8');
-    let hit = false;
     const raw = text.split('\n');
-    const scanned = indexes.has(path) ? toCheckLines(raw) : null;
     const lines = raw.map((l, i) => {
-      if (scanned && !scanned[i]) return l;
-      const norm = l.replace(/\s+/g, ' ').toLowerCase();
-      if (!fragments.some((f) => norm.includes(f))) return l;
-      hit = true;
-      return FORGOTTEN;
+      if (notes.has(path)) {
+        const norm = l.replace(/\s+/g, ' ').toLowerCase();
+        return all.some((f) => norm.includes(f)) ? FORGOTTEN : l;
+      }
+      const r = redactLine(l, fragments, ids);
+      if (r.kept) kept.push(`${path}:${i + 1}`);
+      return r.line;
     });
-    if (!hit) continue;
+    if (lines.every((l, i) => l === raw[i])) continue;
     // The title and endpoint markers alone disclose a connection.
     if (path.startsWith('relationships/') && (!lines.some((l) => l.startsWith('- [') && l.includes(' · evidence '))
       || lines.slice(0, 3).includes(FORGOTTEN))) lines.splice(0, lines.length, FORGOTTEN);
     writeFileSync(join(dir, path), lines.join('\n'));
     changed.push(path);
   }
-  return changed;
+  return { changed, kept };
 }
 
 export type ForgetResult = { ok: true; actionId: string; invalidated: number; counts: ForgetCounts;
   /** sha256 of attachment files whose rows were deleted; the caller deletes the blobs nothing references any more. */
-  files: string[] } | { ok: false; error: string };
+  files: string[];
+  /** Lines of the standing pages (`path:line`) that cited a forgotten record among many others: still there without it (D-450). */
+  kept: string[] } | { ok: false; error: string };
 
 export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind; target: string; channel: 'cli' },
   opts: { notes?: ForgetNotes | null } = {}): Promise<ForgetResult> {
@@ -223,7 +239,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       const { files, fragments, ...rest } = r.out;
       // The notes are redacted in the working tree before the transaction commits, so a crash after it never leaves a
       // note unredacted (the fragments are gone with the rows); the commit job is enqueued in it.
-      const notes = opts.notes ? redactNotes(opts.notes.dir, [...fragments, ...sc.s.events]) : [];
+      const { changed: notes, kept } = opts.notes ? redactNotes(opts.notes.dir, fragments, sc.s.events) : { changed: [], kept: [] };
       // The search index of knowledge/ is a cache of HEAD (D-336): its sections that copy a fragment go now, and the
       // reindex after the redaction's commit rebuilds them from the redacted files (D-351).
       if (fragments.length > 0 || sc.s.events.length > 0) {
@@ -270,7 +286,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
         // Ids, never words: a file pinned before this still cites them, and must not be shown as evidence (D-422).
         payload: { kind: input.kind, target: input.target, invalidated, ...counts, forgotten: sc.s.events } });
-      return { ok: true as const, actionId, invalidated, counts, files };
+      return { ok: true as const, actionId, invalidated, counts, files, kept };
     });
   } catch (err) {
     const why = refusal(err);

@@ -1,0 +1,47 @@
+# sbrain-door: the read-only search of the owner's messages for the Claude app (D-449; src/door/main.ts). The one unit
+# with a sandbox: it answers on the public internet and needs nothing but two local sockets. Off until
+# `sudo sbrain-door on`.
+[Unit]
+Description=sbrain door (read-only message search for the owner's Claude app)
+Requires=sbrain-door.socket
+After=sbrain-door.socket postgresql.service
+ConditionPathExists=!/run/sbrain/halt/HALT
+
+[Service]
+User=sbrain_door
+Group=sbrain_door
+Environment=NODE_ENV=production
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/door/main.js
+Restart=on-failure
+RestartSec=2
+# Nothing to finish: it only reads. Halt is immediate.
+KillSignal=SIGKILL
+SuccessExitStatus=SIGKILL
+StateDirectory=sbrain-door
+StateDirectoryMode=0700
+LogNamespace=sbrain-door
+UMask=0077
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RootDirectory=/opt/sbrain/door-root
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /lib -/lib64 /opt/sbrain/node /srv/sbrain/app /run/postgresql /run/sbrain/halt
+BindReadOnlyPaths=/etc/sbrain-door /etc/ld.so.cache /etc/passwd /etc/group /etc/nsswitch.conf -/etc/localtime
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+MemoryMax=1G

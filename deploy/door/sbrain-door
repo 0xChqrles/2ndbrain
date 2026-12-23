@@ -27,6 +27,7 @@ case "${1:-}" in
     install -d -m 0755 /etc/devbox/live.d
     # Anthropic's outbound addresses (platform.claude.com/docs/en/api/ip-addresses, "Connectors", 2026-12-23). All its
     # customers share them: they keep the rest of the internet away, the key says who it is.
+    OLD=$(cat "$SITE" 2>/dev/null || true)
     cat > "$SITE" <<S
 @sbdoor host $(address)
 handle @sbdoor {
@@ -46,7 +47,7 @@ handle @sbdoor {
 S
     chown root:caddy "$SITE"; chmod 0640 "$SITE"
     caddy validate --config /etc/devbox/Caddyfile --adapter caddyfile --envfile /etc/devbox/caddy.env >/dev/null 2>&1 \
-      || { rm -f "$SITE"; echo "Caddy refused the door's site; nothing opened" >&2; exit 1; }
+      || { if [ -n "$OLD" ]; then printf '%s\n' "$OLD" > "$SITE"; else rm -f "$SITE"; fi; echo "Caddy refuses its configuration; nothing changed" >&2; exit 1; }
     systemctl enable -q --now sbrain-door-halt.path
     systemctl enable -q --now sbrain-door.socket
     systemctl restart devbox-caddy

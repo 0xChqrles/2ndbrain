@@ -215,16 +215,25 @@ describe('deploy.sh', () => {
   it('parses; stops the standalone cockpit before the build; installs units, tmpfiles and the wrapper before the restart; enables serve once up', () => {
     execFileSync('sh', ['-n', join(root, 'deploy.sh')]);
     expect(at('systemctl stop sbrain-cockpit-web')).toBeLessThan(at('corepack pnpm -r run build'));
-    const units = at('install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/');
+    const units = at('install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer deploy/systemd/*.socket deploy/systemd/*.path /etc/systemd/system/');
     expect(units).toBeLessThan(at('systemctl daemon-reload'));
     expect(at('install -m 0644 deploy/tmpfiles.d/sbrain.conf /etc/tmpfiles.d/sbrain.conf')).toBeLessThan(at('systemctl daemon-reload'));
     expect(at('install -m 0755 deploy/bin/sbrain /usr/local/bin/sbrain')).toBeLessThan(at('/usr/local/bin/sbrain migrate'));
     expect(at('systemctl daemon-reload')).toBeLessThan(at('systemctl stop sbrain\n'));
     expect(at('systemctl start sbrain')).toBeLessThan(at('systemctl enable -q sbrain'));
+    // A door that cannot be installed never keeps sbrain down (D-449).
+    expect(at('systemctl enable -q sbrain')).toBeLessThan(at('sh deploy/door/install.sh'));
   });
 
-  it('the units it installs carry no sandboxing, memory cap or umask; serve and the nightly run (agents) no start timeout (D-323)', () => {
-    const files = readdirSync(join(root, 'systemd')).filter((f) => f.endsWith('.service'));
+  it('the door is the one unit with a sandbox, asked for by the owner (D-449): it answers on the internet', () => {
+    const unit = readFileSync(join(root, 'systemd/sbrain-door.service'), 'utf8').split('\n');
+    for (const l of ['User=sbrain_door', 'PrivateNetwork=yes', 'RestrictAddressFamilies=AF_UNIX', 'ProtectSystem=strict', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=']) expect(unit).toContain(l);
+    // Nothing of sbrain's own: no credential, no environment file, no data directory.
+    expect(unit.filter((l) => /creds|EnvironmentFile|LoadCredential|\/etc\/sbrain(\/|\s|$)|\/srv\/sbrain\/(?!app)/.test(l) && !l.startsWith('#'))).toEqual([]);
+  });
+
+  it('the other units it installs carry no sandboxing, memory cap or umask; serve and the nightly run (agents) no start timeout (D-323)', () => {
+    const files = readdirSync(join(root, 'systemd')).filter((f) => f.endsWith('.service') && f !== 'sbrain-door.service');
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) {
       const directives = readFileSync(join(root, 'systemd', f), 'utf8').split('\n').filter((l) => !l.startsWith('#'));

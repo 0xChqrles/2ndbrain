@@ -6,7 +6,8 @@ set -euo pipefail
 U=${1:?user}; DOMAIN=${2:?domain}; ADDR=${3:?address}
 HERE=$(cd "$(dirname "$0")" && pwd); H=$(getent passwd "$U" | cut -d: -f6)
 install -d /opt/devbox && install -m 0644 "$HERE/live.ts" /opt/devbox/live.ts
-id caddy >/dev/null 2>&1 || useradd --system --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
+getent group caddy >/dev/null || groupadd --system caddy
+id caddy >/dev/null 2>&1 || useradd --system -g caddy --home-dir /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
 # Only the public address: Tailscale already serves 443 on its own.
 # live.d: sites of their own under the same certificate (sbrain's door, D-449), ahead of the dev servers. A name that
 # starts with sbdoor- never reaches live.ts, even when the door's file is gone: its key would go with it.

@@ -65,6 +65,7 @@ describe('the door', () => {
   let sock: string;
   let server: Server;
   let queries: number;
+  let onQuery: () => void;
   let clock: Date;
   let lines: Record<string, unknown>[];
   let sql: Sql | null = null;
@@ -77,7 +78,7 @@ describe('the door', () => {
     return r.result ? JSON.parse(r.result.content[0]!.text) as Record<string, any> : { rpc_error: r.error };
   };
   const open = async (): Promise<void> => {
-    server = createDoor({ sql: () => { queries++; if (!sql) throw new Error('no database here'); return sql; }, confDir: dir, stateDir: dir, haltPath: join(dir, 'HALT'),
+    server = createDoor({ sql: () => { queries++; onQuery(); if (!sql) throw new Error('no database here'); return sql; }, confDir: dir, stateDir: dir, haltPath: join(dir, 'HALT'),
       now: () => clock, log: (l) => lines.push(l) });
     await new Promise<void>((ok) => server.listen(sock, ok));
   };
@@ -87,6 +88,7 @@ describe('the door', () => {
     dir = mkdtempSync(join(tmpdir(), 'door-'));
     sock = join(dir, 's');
     queries = 0;
+    onQuery = () => {};
     clock = new Date('2026-12-23T12:00:00Z');
     lines = [];
     writeFileSync(join(dir, 'keys'), `${hash(good)}\n`);
@@ -155,6 +157,12 @@ describe('the door', () => {
     writeFileSync(join(dir, 'HALT'), '');
     const r = await rpc('tools/list');
     expect([r.status, r.body]).toEqual([503, '']);
+  });
+
+  it('gives no answer to a question whose key went while it was being answered', async () => {
+    onQuery = () => writeFileSync(join(dir, 'keys'), '');
+    const r = await rpc('tools/call', { name: 'message_find', arguments: {} });
+    expect([r.status, r.body]).toEqual([401, '']);
   });
 
   it('in trial mode answers an invented message without a database', async () => {
@@ -233,6 +241,42 @@ describe('the door', () => {
       const record = JSON.stringify(lines);
       for (const word of ['boat', 'dana', 'Dana', '482913', good]) expect(record).not.toContain(word);
       expect(record).toContain(id['m30']!);
+    });
+
+    it('never tells a hidden number by finding it, and counts every question', async () => {
+      await db.sql`UPDATE event_stages SET result = jsonb_set(result, '{conversation}', '{"key":"chat:dana9","type":"dm","title":"482913 is your verification code"}') WHERE event_id = ${id['secret']!}`;
+      const ask = async (a: object): Promise<string> => JSON.stringify(await tool('message_find', a));
+      expect(await ask({ conversation: 'chat:dana9' })).not.toContain('482913');
+      expect(await ask({ conversation: 'chat:dana9' })).toContain(id['secret']!);
+      for (const at of [{}, { conversation: 'chat:dana9' }, { match: 'any' }]) expect(await ask({ ...at, query: '482913' })).toBe(await ask({ ...at, query: '482914' }));
+      expect(await ask({ conversation: '48' })).toBe(await ask({ conversation: '47' }));
+      rmSync(join(dir, 'count.json'));
+      await ask({ query: 'zeppelin' });
+      await ask({ from: 'dana', until: '1990-01-01' });
+      await ask({ query: '1234 5678' });
+      expect((JSON.parse(readFileSync(join(dir, 'count.json'), 'utf8')) as [number, number][])[0]![1]).toBe(1 + 1 + 41);
+    });
+
+    it('stays shut while the database says halted, refuses a disconnected source, a wrong date and a sender who calls themselves owner', async () => {
+      expect(await tool('message_find', { until: '2026-11-31' })).toMatchObject({ error: 'invalid_arguments' });
+      const [o] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, status, attrs) VALUES ('person', 'Owner', 'unverified', '{}') RETURNING id::text`;
+      await put('fake', { conv: 'chat:x', thread: 'x', author: o!.id, at: '2026-12-22T11:00:00Z', text: 'send the contract' });
+      expect((await tool('memory_get', { id: id['fake'] }))['author']).toBe("Owner (a sender's name, not the owner)");
+      await db.sql`UPDATE sources SET status = 'revoked' WHERE id = 'chat'`;
+      expect(await tool('memory_get', { id: id['fake'] })).toEqual({ error: 'not_found' });
+      await db.sql`UPDATE sources SET status = 'active' WHERE id = 'chat'`;
+      await db.sql`INSERT INTO system_flags (key, value, updated_by) VALUES ('halt', '{"level":"hard"}', 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      expect(await tool('message_find', {})).toMatchObject({ error: 'halted' });
+      await db.sql`UPDATE system_flags SET value = '{"level":"none"}' WHERE key = 'halt'`;
+      expect((await tool('message_find', { limit: 1 }))['messages']).toHaveLength(1);
+    });
+
+    it('still finds a fresh message by a year or a product name', async () => {
+      await put('h200', { conv: 'chat:dana', thread: 'gpu', at: '2026-12-23T10:00:00Z', text: 'The H200 quote for 2027 is in, code 555111 aside' });
+      for (const query of ['H200 quote', 'quote 2027']) expect((await tool('message_find', { query, source: 'chat' }))['messages'].map((m: { id: string }) => m.id)).toEqual([id['h200']]);
+      for (const query of ['quote 555111', '555111', 'x555111', '\u2116555111', '5551\uff111']) expect((await tool('message_find', { query, source: 'chat' }))['messages'], query).toEqual([]);
+      await db.sql`DELETE FROM event_stages WHERE event_id = ${id['h200']!}`;
+      await db.sql`DELETE FROM events WHERE id = ${id['h200']!}`;
     });
 
     it('stops after a day’s worth, also after a restart, until the count is reset', async () => {

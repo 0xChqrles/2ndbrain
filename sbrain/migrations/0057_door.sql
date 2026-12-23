@@ -3,4 +3,5 @@
 -- Forward-only; never edit once applied. Names are schema-qualified: a restore runs with an empty search_path.
 
 CREATE VIEW public.door_owner_zone AS
-  SELECT value #>> '{}' AS zone FROM public.owner_settings WHERE key = 'time_zone';
+  SELECT (SELECT value #>> '{}' FROM public.owner_settings WHERE key = 'time_zone') AS zone,
+    coalesce((SELECT value ->> 'level' = 'hard' FROM public.system_flags WHERE key = 'halt'), false) AS halted;

@@ -513,6 +513,9 @@ The door (DECISIONS.md D-449) lets your Claude app, on the phone too, search you
 people you know. It only reads, it is a separate program with its own login, and it is **closed until you open it**.
 It needs the live links of `devbox/live/install.sh` (Caddy and the wildcard certificate).
 
+The first time on a server that runs an older version, deploy twice, the second time with `--no-pull`: the first run still
+follows the old script, which does not know the door.
+
 Open it, in your own terminal on the server (`new` refuses anywhere else, so the key never lands in an agent's
 transcript):
 

@@ -39,6 +39,20 @@ describe('the door’s masks', () => {
     expect(masked('Your verification code is 482913')).toContain('482913');
     expect(masked('Your verification code is 482913', true)).not.toContain('482913');
   });
+  it('hide them as people write them: French spaces, after another number, with words in between', () => {
+    for (const [t, secret] of [['IBAN FR14\u00a02004\u00a01010\u00a00505\u00a00001\u00a03M02\u00a0606', '2004'], ['4111\u202f1111\u202f1111\u202f1111', '4111'], ['2024 4111 1111 1111 1111', '4111'],
+      ['TVA FR12345678901 IBAN FR14 2004 1010 0505 0001 3M02 606', '2004'], ['Votre code de connexion : 482\u00a0913', '482'], ['mot de passe du wifi : Abc12345', 'Abc12345'],
+      ['Utilisez 482913 pour vous connecter', '482913'], ['482913 est votre code Acme', '482913'], ['Code : 482913', '482913'], ["https://x.example.com/it's?token=SECRET", 'SECRET'],
+      ['203.0.113.7:8080/reset?token=SECRET', 'SECRET']] as const) expect(masked(t, true), t).not.toContain(secret);
+    for (const t of ['Votre code postal : 75011', 'your zip code is 94110', 'did you read README.md?']) expect(masked(t, true)).toBe(t);
+  });
+  it('take a moment on any text: one message must not freeze the door', () => {
+    for (const s of ['password' + ' '.repeat(200_000) + '.', ...['a.', 'a-', 'eyJ-', 'OTP 1234 ', 'password:', 'FR14 ', 'your code ', '4111 '].map((x) => x.repeat(200_000 / x.length))]) {
+      const t0 = performance.now();
+      masked(s, true);
+      expect(performance.now() - t0, s.slice(0, 12)).toBeLessThan(1_000);
+    }
+  });
   it('no address and no valid card survives, wherever it stands', () => {
     const card = fc.tuple(fc.constantFrom('4', '51', '6011'), fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 15, maxLength: 15 })).map(([p, ds]) => {
       const body = (p + ds.join('')).slice(0, 15);

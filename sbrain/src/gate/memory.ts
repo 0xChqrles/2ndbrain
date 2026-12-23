@@ -735,13 +735,15 @@ async function conversationsNamed(sql: Db, c: string): Promise<{ keys: string[] 
  * message_find: the visible messages that match every argument given, newest first, whole. Read-only, deterministic.
  * Throws RangeError for a since/until that is not a date or an ISO time.
  */
-export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o: { zone?: string; dataDir?: string | null } = {})
+export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o: { zone?: string; dataDir?: string | null; notAfter?: Date | null } = {})
   : Promise<FindResult> {
   const zone = o.zone ?? 'UTC';
   let limit = Math.max(1, Math.floor(q.limit ?? MESSAGE_FIND_DEFAULT));
   const offset = Math.max(0, Math.floor(q.offset ?? 0));
   const since = q.since === undefined ? null : await instant(sql, q.since, zone, 'start');
-  const until = q.until === undefined ? null : await instant(sql, q.until, zone, 'end');
+  const asked = q.until === undefined ? null : await instant(sql, q.until, zone, 'end');
+  // `notAfter` (the door): never anything later, whatever `until` asks.
+  const until = o.notAfter && (asked === null || asked > o.notAfter) ? o.notAfter : asked;
   const out: Omit<FindResult, 'messages' | 'next_offset'> = {};
   const none = (note: string): FindResult => ({ ...out, messages: [], next_offset: null, note });
 

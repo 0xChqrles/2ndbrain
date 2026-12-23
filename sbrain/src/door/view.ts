@@ -64,11 +64,18 @@ function permalink(url: string | null): string | null {
   return u.protocol === 'https:' && u.username === '' && u.port === '' && PERMALINK_HOSTS.test(u.hostname) ? u.href : null;
 }
 
-const label = (s: string | null): string | null => (s === null ? null : masked(s).slice(0, 300));
+const label = (s: string | null, fresh = false): string | null => (s === null ? null : masked(s, fresh).slice(0, 300));
+/** A sender chooses their name; `owner` is what the owner's own messages say. */
+const sender = (name: string | null, direction: string): string | null =>
+  (direction === 'in' && /^\s*owner\b/i.test(name ?? '') ? `${name} (a sender's name, not the owner)` : name);
 
 function cut(text: string, max: number): { text: string; cut?: true } {
   return text.length <= max ? { text } : { text: text.slice(0, max), cut: true };
 }
+
+/** A year, or a name with a short number (H200, 7B): whole words, plain ASCII, so the database reads them as one word too. */
+const HARMLESS_NUMBER = /^(?:(?:19|20)\d\d|[A-Za-z]+\d{1,3}[A-Za-z]*)$/;
+const NO_NUMBER = 'a search by number leaves out the last 48 hours: for those, search by words, by who wrote or by date';
 
 interface Ctx { zone: string; now: Date }
 
@@ -76,10 +83,10 @@ function message(m: FoundMessage, max: number, c: Ctx): Record<string, unknown> 
   const fresh = c.now.getTime() - Date.parse(m.at) < FRESH_MS;
   return {
     id: m.id, at: localTime(m.at, c.zone), source: m.source,
-    conversation: { key: label(m.conversation.key), type: m.conversation.type, title: label(m.conversation.title) },
-    thread_size: m.thread_size, author: label(m.author), profile: m.profile, direction: m.direction, permalink: permalink(m.permalink),
+    conversation: { key: label(m.conversation.key), type: m.conversation.type, title: label(m.conversation.title, fresh) },
+    thread_size: m.thread_size, author: sender(label(m.author, fresh), m.direction), profile: m.profile, direction: m.direction, permalink: permalink(m.permalink),
     ...cut(masked(m.text, fresh), max),
-    ...(m.attachments.length ? { attachments: m.attachments.map((a) => ({ name: label(a.name), mime: label(a.mime), size: a.size, status: a.status })) } : {}),
+    ...(m.attachments.length ? { attachments: m.attachments.slice(0, PAGE_MAX).map((a) => ({ name: label(a.name, fresh), mime: label(a.mime), size: a.size, status: a.status })) } : {}),
   };
 }
 
@@ -87,11 +94,19 @@ export async function find(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
   const a = FindArgs.safeParse(raw);
   if (!a.success) return refused('invalid_arguments');
   const q = a.data;
+  // Finding a message by a number the mask hides would give the number away. A fresh sign-in code is never looked for:
+  // a search by number stops 48 hours ago, and its empty answer is always the same. The others cost 20 messages each.
+  const numbers = q.query?.split(/\s+/).filter((w) => !HARMLESS_NUMBER.test(w)).join(' ').match(/\p{N}{3,}/gu)?.length ?? 0;
+  const place = q.conversation?.trim() ?? '';
+  const byNumber = numbers > 0 || (/\p{N}/u.test(place)
+    && (await sql`SELECT 1 FROM event_stages WHERE stage = 'normalize' AND result #>> '{conversation,key}' = ${place} LIMIT 1`).length === 0);
   try {
     const r = await findMessages(sql, SCOPE, { ...q, ...(q.limit === undefined ? {} : { limit: Math.min(q.limit, PAGE_MAX) }),
-      peopleOnly: q.query !== undefined && !q.source && !q.conversation && !q.from }, { zone: c.zone });
-    const note = r.note?.replace(', or memory_search', '');
-    return { ok: true, cost: r.messages.length, ids: r.messages.map((m) => m.id), body: {
+      peopleOnly: q.query !== undefined && !q.source && !q.conversation && !q.from }, { zone: c.zone, notAfter: byNumber ? new Date(c.now.getTime() - FRESH_MS) : null });
+    const note = byNumber ? NO_NUMBER : r.note?.replace(', or memory_search', '');
+    const cost = Math.max(1, r.messages.length + (r.people?.length ?? 0)) + 20 * numbers;
+    if (byNumber && r.messages.length === 0) return { ok: true, cost, ids: [], body: { note, messages: [], next_offset: null } };
+    return { ok: true, cost, ids: r.messages.map((m) => m.id), body: {
       ...(r.people ? { people: r.people.slice(0, PAGE_MAX).map((p) => ({ name: label(p.name), from: p.profile ?? p.entities[0] ?? null, profile: p.profile,
         last_at: p.last_at === null ? null : localTime(p.last_at, c.zone), sources: p.sources })) } : {}),
       ...(r.matched ? { matched: r.matched } : {}), ...(note ? { note: masked(note) } : {}),
@@ -118,7 +133,9 @@ export async function get(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
     return { ok: true, cost: FILE_COST, ids: [], body: { type: 'profile', id: f.id, written_at: localTime(f.changed_at, c.zone), ...piece(masked(shownFile(f).text), from) } };
   }
   if (!UUID.test(id)) return refused('not_found');
-  const e = await memoryGet(sql, SCOPE, id);
+  // The gate still reads a disconnected source's message by its id; the door does not.
+  const [live] = await sql`SELECT 1 FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${id} AND s.status <> 'revoked'`;
+  const e = live ? await memoryGet(sql, SCOPE, id) : null;
   if (!e) return refused('not_found');
   const { text: _whole, ...head } = message({ type: 'event', id: e.id, at: e.occurred_at, source: e.source, conversation: e.conversation,
     thread_key: e.thread_key, thread_size: e.thread_size, author: e.author, profile: e.profile, direction: e.direction, permalink: e.permalink,

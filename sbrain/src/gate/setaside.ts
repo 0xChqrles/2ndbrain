@@ -1,4 +1,4 @@
-// `sbrain set-aside` and `sbrain put-back` (D-451): the messages the owner keeps for themselves leave every reader (search,
+// `sbrain set-aside` and `sbrain put-back` (D-451): the messages the owner lists leave every reader (search,
 // the door, the nightly reading) without being deleted. The work is migration 0058's two functions; this module calls them
 // in batches, in one transaction with one audit row that holds counts and reasons, never content.
 

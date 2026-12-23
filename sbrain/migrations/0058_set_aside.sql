@@ -1,4 +1,4 @@
--- Messages the owner keeps for themselves (D-451): out of every reader's reach, not deleted. `event_set_aside` moves an
+-- Messages the owner lists (D-451): out of every reader's reach, not deleted. `event_set_aside` moves an
 -- event's text and what the stages said of it into `set_aside`, and marks the event erased: every reader already leaves
 -- out an erased event, and the search vector (generated from the text) empties with it. The raw delivery stays: only the
 -- connectors read it, to know what they already have (an emptied one would be fetched again).

@@ -32,7 +32,7 @@ D-367) and waits for the owner's Google sign-ins. Read `STATUS.md` first.
   invariants below, the vendors' terms, and the owner's halt. Metering is information, never enforcement. If you think
   a control is needed, say so in your summary; don't build it.
   **One exception, asked for by the owner (D-449): the door** (`sbrain/src/door/`, `deploy/door/`,
-  `deploy/systemd/sbrain-door*`), the read-only search their Claude app reaches from the internet. Keep its key, its
+  `deploy/systemd/sbrain-door*`), the read-only search their Claude app reaches from the internet, and their ChatGPT through OpenAI's tunnel (D-453). Keep its key, its
   read-only login, its sandbox, its masks and its daily stop; never add a tool that acts to it; never publish the gate.
 - **Reliability invariants are non-negotiable** (`ARCHITECTURE.md` §13.2, `ACTIONS.md` §9.6 and §9.8). In particular:
   - every external effect goes through the outbox as a typed action with an idempotency key, and happens at most

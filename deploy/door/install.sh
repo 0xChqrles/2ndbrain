@@ -29,4 +29,4 @@ su postgres -c "psql -q -d '$DB' -v db='$DB' -v owner='$OWNER' -f -" < "$APP/dep
 
 systemctl daemon-reload
 # New code for a door that is open; a closed one stays closed.
-systemctl try-restart sbrain-door.service
+systemctl try-restart sbrain-door.service sbrain-door-gpt.service

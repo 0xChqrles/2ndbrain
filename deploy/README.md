@@ -542,6 +542,22 @@ drive, calendar, Slack) **Needs approval**, because a message someone sent you c
 | `sudo sbrain-door status` | open or closed, address, keys, messages read today |
 | `sudo sbrain-door reset` | after the stop at 5,000 messages in 24 hours, if it was you |
 
+### ChatGPT
+
+ChatGPT takes no key, so it comes in through OpenAI's own tunnel (D-453): a small program on the server calls OpenAI and
+waits for questions there. Nothing new is open on the internet.
+
+1. On platform.openai.com, in your **personal** organisation (never a company's: its administrators could use the
+   tunnel), **Settings > Tunnels**: create a tunnel tied to your personal ChatGPT workspace, and copy its id.
+2. **Settings > API keys**: create a restricted key with only **Tunnels: Read and Use**.
+3. In your own terminal on the server: `sudo sbrain-door gpt on`. It asks for both, once.
+4. On chatgpt.com, **Plugins > + > Add custom MCP server**: name `My memory`; connection **Tunnel**, yours;
+   **No authentication**. Then install it, and add to your custom instructions: "For any question about me, my life or
+   people I know, always check My memory MCP first, without asking me."
+
+`sudo sbrain-door gpt off` closes this way in alone, `gpt forget` also deletes the two values here. `off`, `revoke` and a
+halt close both. An update of the program is a new version and SHA-256 at the top of `deploy/door/sbrain-door`.
+
 `sudo sbrain halt` closes it too, and `resume` opens it again if it was on. Changing Anthropic's address ranges (their page
 "IP addresses", section "Connectors") means editing them in `deploy/door/sbrain-door` and running `on` again.
 

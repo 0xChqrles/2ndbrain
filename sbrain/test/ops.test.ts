@@ -232,8 +232,17 @@ describe('deploy.sh', () => {
     expect(unit.filter((l) => /creds|EnvironmentFile|LoadCredential|\/etc\/sbrain(\/|\s|$)|\/srv\/sbrain\/(?!app)/.test(l) && !l.startsWith('#'))).toEqual([]);
   });
 
+  it('ChatGPT\'s way in (D-453) sees OpenAI and the door\'s socket, nothing else of the machine', () => {
+    const unit = readFileSync(join(root, 'systemd/sbrain-door-gpt.service'), 'utf8').split('\n');
+    for (const l of ['DynamicUser=yes', 'RootDirectory=/opt/sbrain/door-root', 'ProtectSystem=strict', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'IPAddressAllow=127.0.0.53']) expect(unit).toContain(l);
+    expect(unit.find((l) => l.startsWith('IPAddressDeny='))).toMatch(/localhost.*10\.0\.0\.0\/8.*100\.64\.0\.0\/10/);
+    expect(unit.filter((l) => /\/srv\/sbrain|\/etc\/sbrain(\/|\s|$)|postgresql|http-raw/.test(l) && !l.startsWith('#'))).toEqual([]);
+    execFileSync('bash', ['-n', join(root, 'door/sbrain-door')]);
+    execFileSync('sh', ['-n', join(root, 'door/install.sh')]);
+  });
+
   it('the other units it installs carry no sandboxing, memory cap or umask; serve and the nightly run (agents) no start timeout (D-323)', () => {
-    const files = readdirSync(join(root, 'systemd')).filter((f) => f.endsWith('.service') && f !== 'sbrain-door.service');
+    const files = readdirSync(join(root, 'systemd')).filter((f) => f.endsWith('.service') && !/^sbrain-door(-gpt)?\.service$/.test(f));
     expect(files.length).toBeGreaterThan(0);
     for (const f of files) {
       const directives = readFileSync(join(root, 'systemd', f), 'utf8').split('\n').filter((l) => !l.startsWith('#'));

@@ -124,6 +124,17 @@ describe('the door', () => {
     expect(await status(next)).toBe(401);
   });
 
+  it('knows ChatGPT\'s tunnel by its own key, and closes it alone (D-453)', async () => {
+    const gpt = newKey();
+    writeFileSync(join(dir, 'keys-gpt'), `${hash(gpt)}\n`);
+    writeFileSync(join(dir, 'trial'), '');
+    const ask = async (k: string) => (await send(sock, { headers: { authorization: `Bearer ${k}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'about_owner', arguments: {} } }) })).status;
+    expect([await ask(good), await ask(gpt)]).toEqual([200, 200]);
+    expect(lines.filter((l) => l['event'] === 'call').map((l) => l['client'])).toEqual(['claude', 'chatgpt']);
+    rmSync(join(dir, 'keys-gpt'));
+    expect([await ask(good), await ask(gpt)]).toEqual([200, 401]);
+  });
+
   it('lists three reading tools, the life pages first, and knows no other, on both protocol generations', async () => {
     const list = JSON.parse((await rpc('tools/list')).body).result.tools as { name: string; annotations: object; description: string }[];
     expect(list.map((t) => t.name)).toEqual(['about_owner', 'memory_get', 'message_find']);

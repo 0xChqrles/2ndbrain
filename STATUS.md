@@ -4,8 +4,8 @@
 is built in `devbox/` (D-447) and installed on the VPS and the owner's Mac for one web project. The
 links open from the public internet, without Tailscale, and the owner works in it. Step 3 has its first part, find
 (D-448): the owner's messages from any CLI in any folder. The door (D-449), a read-only
-search for the owner's Claude app, is built and closed until they open it (deploy/README.md, "The door"); [UNVERIFIED]
-with the real app and by voice. Not built: write and send there, and a browser terminal for other devices. sbrain itself still runs as before. Everything below describes the system before this change.
+search for the owner's Claude app, is open and in use since 2026-12-23 (deploy/README.md, "The door"); it answers from
+the owner's life pages first (D-452). ChatGPT's way in (D-453) is built and waits for the owner's OpenAI tunnel. Not built: write and send there, and a browser terminal for other devices. sbrain itself still runs as before. Everything below describes the system before this change.
 
 _Last updated: 2026-12-21 (drop the stored files of one Telegram chat, D-445; D-443 and D-444 deployed and run on
 the server on 2026-12-20). Earlier on 2026-12-18

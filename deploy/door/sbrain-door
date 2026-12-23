@@ -6,14 +6,20 @@
 #   sbrain-door off                close it now (no database needed); `on` opens it again with the same address and keys
 #   sbrain-door revoke             no key works any more
 #   sbrain-door trial on|off       answer with an invented message only
+#   sbrain-door gpt on|off|forget  the way in for ChatGPT, through OpenAI's tunnel (asks for its two values once)
 #   sbrain-door reset              start the daily count again
 #   sbrain-door status | log
 set -euo pipefail
 umask 027
-C=/etc/sbrain-door; KEYS=$C/keys; SITE=/etc/devbox/live.d/sbrain-door.caddy
+C=/etc/sbrain-door; KEYS=$C/keys; G=/etc/sbrain-door-gpt; T=/opt/sbrain/tunnel-client
+# github.com/openai/tunnel-client, the build without its interface and extras.
+TV=0.0.23; TSUM=0283587a666e73943e6c1ecfc650e8b63eafa57aa1bd5a87aa6623d531bc8cbd
+ SITE=/etc/devbox/live.d/sbrain-door.caddy
 [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
 put_keys() { local t; t=$(mktemp "$C/.keys.XXXXXX"); cat > "$t"; chown root:sbrain_door "$t"; chmod 0640 "$t"; mv "$t" "$KEYS"; }
 keys() { grep -xE '[0-9a-f]{64}' "$KEYS" 2>/dev/null || true; }
+new_key() { printf 'sbd_%s' "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"; }
+gpt_close() { systemctl stop sbrain-door-gpt.service; rm -f "$C/keys-gpt" "$G/door"; }
 address() { cat "$C/address" 2>/dev/null || true; }
 
 case "${1:-}" in
@@ -51,18 +57,58 @@ S
     systemctl enable -q --now sbrain-door-halt.path
     systemctl enable -q --now sbrain-door.socket
     systemctl restart devbox-caddy
+    if systemctl -q is-enabled sbrain-door-gpt.service 2>/dev/null; then systemctl start sbrain-door-gpt.service; fi
     echo "open: https://$(address)/mcp"
     [ -n "$(keys)" ] || echo "no key yet: sudo sbrain-door new"
     ;;
   new)
     [ -t 1 ] || { echo "run this in your own terminal: the key is shown once, and must not land in an agent's transcript" >&2; exit 1; }
-    K=sbd_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+    K=$(new_key)
     { keys | tail -n 1; printf %s "$K" | sha256sum | cut -d' ' -f1; } | put_keys
     printf '\n%s\n\nShown once. Paste it in Claude, then clear this screen.\n' "$K"
     ;;
   finish) keys | tail -n 1 | put_keys; echo "only the newest key works" ;;
-  revoke) : | put_keys; echo "no key works" ;;
-  off) systemctl disable -q --now sbrain-door.socket; systemctl stop sbrain-door.service; echo "closed" ;;
+  revoke) : | put_keys; systemctl disable -q sbrain-door-gpt.service; gpt_close; echo "no key works, ChatGPT's included" ;;
+  off) systemctl disable -q --now sbrain-door.socket; systemctl stop sbrain-door.service sbrain-door-gpt.service; echo "closed" ;;
+  gpt)
+    case "${2:-}" in
+      on)
+        systemctl -q is-active sbrain-door.socket || { echo "the door is closed: sudo sbrain-door on" >&2; exit 1; }
+        install -d -o root -g root -m 0700 "$G"
+        if [ ! -s "$G/tunnel.env" ] || [ ! -s "$G/openai" ]; then
+          [ -t 0 ] && [ -t 1 ] || { echo "run this in your own terminal: it asks for an OpenAI key, which must not land in an agent's transcript" >&2; exit 1; }
+          read -rp "Tunnel id (tunnel_…): " ID
+          [[ "$ID" =~ ^tunnel_[A-Za-z0-9]+$ ]] || { echo "that is not a tunnel id" >&2; exit 64; }
+          read -rsp "OpenAI key (sk-…, nothing shows as you paste): " K; echo
+          [[ "$K" =~ ^sk-[A-Za-z0-9_-]+$ ]] || { echo "that is not an OpenAI key" >&2; exit 64; }
+          (umask 077; printf '%s' "$K" > "$G/openai"; printf 'CONTROL_PLANE_TUNNEL_ID=%s\n' "$ID" > "$G/tunnel.env")
+        fi
+        if [ "$(cat "$T/version" 2>/dev/null || true)" != "$TV" ]; then
+          W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+          curl -fsSL -o "$W/t.zip" "https://github.com/openai/tunnel-client/releases/download/v$TV/tunnel-client-runtime-v$TV-linux-amd64.zip"
+          echo "$TSUM  $W/t.zip" | sha256sum -c --quiet
+          python3 -I -m zipfile -e "$W/t.zip" "$W/x"
+          install -d -o root -g root -m 0755 "$T"
+          install -o root -g root -m 0755 "$W/x/tunnel-client-runtime" "$T/tunnel-client-runtime"
+          echo "$TV" > "$T/version"
+        fi
+        # Its own key, made here and shown to no one: only the tunnel's program gets it.
+        D=$(new_key)
+        (umask 077; printf 'Bearer %s' "$D" > "$G/door")
+        printf %s "$D" | sha256sum | cut -d' ' -f1 > "$C/keys-gpt.new"
+        chown root:sbrain_door "$C/keys-gpt.new"; chmod 0640 "$C/keys-gpt.new"; mv "$C/keys-gpt.new" "$C/keys-gpt"
+        systemctl enable -q sbrain-door-gpt.service
+        systemctl restart sbrain-door-gpt.service
+        for _ in $(seq 20); do
+          [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' --unix-socket /run/sbrain-door-gpt/health.sock http://localhost/readyz || true)" = 200 ] \
+            && { echo "ChatGPT's way in is open"; exit 0; }
+          sleep 1
+        done
+        echo "it started but is not connected to OpenAI yet; the reason: sudo sbrain-door log. Wrong values? sudo sbrain-door gpt forget, then gpt on" >&2; exit 1 ;;
+      off) systemctl disable -q sbrain-door-gpt.service; gpt_close; echo "closed for ChatGPT; Claude's way in did not change" ;;
+      forget) systemctl disable -q sbrain-door-gpt.service; gpt_close; rm -rf "$G"; echo "closed for ChatGPT, its tunnel id and OpenAI key deleted here; delete them at OpenAI too" ;;
+      *) echo "gpt on|off|forget" >&2; exit 64 ;;
+    esac ;;
   trial)
     case "${2:-}" in
       on) install -o root -g sbrain_door -m 0640 /dev/null "$C/trial"; echo "invented answers only" ;;
@@ -74,9 +120,10 @@ S
     echo "door:    $(systemctl is-active sbrain-door.socket || true)$([ -e /run/sbrain/halt/HALT ] && echo ' (sbrain is halted)' || true)"
     echo "address: https://$(address)/mcp"
     echo "keys:    $(keys | wc -l)"
+    echo "chatgpt: $(systemctl is-active sbrain-door-gpt.service || true)"
     echo "answers: $([ -e "$C/trial" ] && echo invented || echo real)"
     echo "today:   $(cat /var/lib/sbrain-door/count.json 2>/dev/null || echo '[]')  ([hour, messages])"
     ;;
-  log) exec journalctl --namespace=sbrain-door -u sbrain-door -o cat -n "${2:-100}" --no-pager ;;
-  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 64 ;;
+  log) exec journalctl --namespace=sbrain-door -u sbrain-door -u sbrain-door-gpt -o cat -n "${2:-100}" --no-pager ;;
+  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 64 ;;
 esac

@@ -27,8 +27,8 @@
 
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync,
-  writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync,
+  statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
@@ -95,6 +95,13 @@ class ToolError extends Error {
 export function runTool(cmd: string, args: readonly string[], o: { env?: NodeJS.ProcessEnv; stdoutFile?: string; stdinFile?: string;
   label: string; log?: Logger }): Promise<string> {
   return new Promise((resolve, reject) => {
+    // Opened before the tool starts: one that exits at once would otherwise settle before a missing file is noticed.
+    let fd: number | undefined;
+    try {
+      if (o.stdinFile) fd = openSync(o.stdinFile, 'r');
+    } catch {
+      return reject(new ToolError(`${o.label} stdin unreadable`));
+    }
     const child = spawn(cmd, [...args], { env: o.env ?? process.env, stdio: [o.stdinFile ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let out = '';
     let errBytes = 0;
@@ -105,7 +112,7 @@ export function runTool(cmd: string, args: readonly string[], o: { env?: NodeJS.
     let stdinFailed = false;
     if (o.stdinFile && child.stdin) {
       const stdin = child.stdin;
-      const src = createReadStream(o.stdinFile);
+      const src = createReadStream(o.stdinFile, { fd });
       stdin.on('error', () => { src.destroy(); });
       src.on('error', () => { stdinFailed = true; stdin.destroy(); });
       src.pipe(stdin);

@@ -13,8 +13,9 @@ from sbrain: another user, another volume, its own services. sbrain's halt, depl
 | `mac/install.sh <user@address> <key> [project…]` | Mac | `claude`, `codex`, `agy`, `opencode` open on the VPS in the listed projects |
 
 `live/install.sh` needs Caddy with the `caddy-dns/route53` plugin at `/usr/local/bin/caddy`, the key in
-`/etc/devbox/caddy.env` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`), and ports 80 and 443 open in the
-hosting provider's firewall.
+`/etc/devbox/caddy.env` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`). It
+opens ports 80 and 443 in `/etc/nftables.conf` when that file drops by default; a firewall at the hosting provider, if
+there is one, must let them in too. The links are public: whoever has one can open it, without Tailscale.
 
 ## Daily use
 

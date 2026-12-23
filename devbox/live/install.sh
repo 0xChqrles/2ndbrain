@@ -56,6 +56,15 @@ C
 chmod 755 /usr/local/bin/live
 chmod 755 /etc/devbox; chmod 644 /etc/devbox/Caddyfile; chmod 600 /etc/devbox/caddy.env
 caddy validate --config /etc/devbox/Caddyfile --adapter caddyfile --envfile /etc/devbox/caddy.env >/dev/null 2>&1 || { echo "bad Caddyfile" >&2; exit 1; }
+# The links are public. A host firewall that drops by default must let 80 and 443 in, now and after a reboot.
+F=/etc/nftables.conf
+if [ -f "$F" ] && grep -q 'hook input.*policy drop' "$F" && ! grep -q 'devbox live links' "$F"; then
+	cp -p "$F" /etc/devbox/nftables.conf.before
+	sed '/hook input.*policy drop/a\    tcp dport { 80, 443 } accept comment "devbox live links"' "$F" > "$F.new"
+	nft -c -f "$F.new" || { rm -f "$F.new"; echo "the firewall rules did not parse; nothing changed" >&2; exit 1; }
+	cat "$F.new" > "$F"; rm -f "$F.new"
+	nft -f "$F"
+fi
 systemctl daemon-reload
 systemctl enable -q devbox-live devbox-caddy
 systemctl restart devbox-live devbox-caddy

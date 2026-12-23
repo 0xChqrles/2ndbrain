@@ -132,7 +132,7 @@ const MemoryGetArgs = z.strictObject({
 const MessageFindArgs = z.strictObject({
   from: z.string().min(1).optional()
     .describe('Who wrote it, as the owner says it: a first name, a nickname, a full name, a handle, an email address, '
-      + 'a Slack user id, a people/ profile path or an entity id.'),
+      + 'a Slack user id, a people/ profile path or an entity id; "me" for the owner.'),
   source: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional()
     .describe('Where: "slack", "whatsapp", "telegram", "email", "imessage", "instagram", or a source id; a list for several.'),
   conversation: z.string().min(1).optional()

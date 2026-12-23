@@ -27,7 +27,7 @@ const PERMALINK_HOSTS = /^(?:t\.me|mail\.google\.com|(?:[a-z0-9-]+\.)+slack\.com
 
 export const FindArgs = z.strictObject({
   from: z.string().min(1).max(200).optional().describe('Who wrote it, as the owner says it: a first name, a nickname, a full name, '
-    + 'an email address, or the `from` value of an earlier answer.'),
+    + 'an email address, or the `from` value of an earlier answer; "me" for the owner.'),
   source: z.union([z.string().min(1).max(100), z.array(z.string().min(1).max(100)).min(1).max(20)]).optional()
     .describe('Where: "slack", "whatsapp", "telegram", "email", "imessage", "instagram", "bear" (the owner\'s notes), "chatgpt", "claude"; a list for several.'),
   conversation: z.string().min(1).max(300).optional().describe('Part of the conversation\'s title ("general" finds #general), its key, or "dm" for direct messages.'),

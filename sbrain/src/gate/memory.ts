@@ -761,8 +761,13 @@ async function conversationsNamed(sql: Db, c: string): Promise<{ keys: string[] 
  * message_find: the visible messages that match every argument given, newest first, whole. Read-only, deterministic.
  * Throws RangeError for a since/until that is not a date or an ISO time.
  */
-export async function findMessages(sql: Db, scope: MemoryScope, q: FindQuery, o: { zone?: string; dataDir?: string | null; notAfter?: Date | null } = {})
+/** `from` as an assistant says the owner: their own messages, not someone called "Me". */
+const OWNER_WORDS: ReadonlySet<string> = new Set(['me', 'myself', 'i', 'moi', 'je', 'owner', 'the owner']);
+
+export async function findMessages(sql: Db, scope: MemoryScope, given: FindQuery, o: { zone?: string; dataDir?: string | null; notAfter?: Date | null } = {})
   : Promise<FindResult> {
+  const { from, ...rest } = given;
+  const q: FindQuery = from !== undefined && !rest.people && OWNER_WORDS.has(foldWords(from).join(' ')) ? { ...rest, direction: 'out' } : given;
   const zone = o.zone ?? 'UTC';
   let limit = Math.max(1, Math.floor(q.limit ?? MESSAGE_FIND_DEFAULT));
   const offset = Math.max(0, Math.floor(q.offset ?? 0));

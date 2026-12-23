@@ -99,12 +99,18 @@ S
         chown root:sbrain_door "$C/keys-gpt.new"; chmod 0640 "$C/keys-gpt.new"; mv "$C/keys-gpt.new" "$C/keys-gpt"
         systemctl enable -q sbrain-door-gpt.service
         systemctl restart sbrain-door-gpt.service
-        for _ in $(seq 20); do
-          [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' --unix-socket /run/sbrain-door-gpt/health.sock http://localhost/readyz || true)" = 200 ] \
-            && { echo "ChatGPT's way in is open"; exit 0; }
+        # Ready is not enough: it is ready even when OpenAI refuses the key. Six seconds of asking OpenAI without a refusal.
+        for n in $(seq 25); do
           sleep 1
+          F=$(curl -s -m 2 --unix-socket /run/sbrain-door-gpt/health.sock 'http://localhost/health?details=true' 2>/dev/null \
+            | python3 -Ic 'import json,sys; d=json.load(sys.stdin); c=d["components"]["control-plane"]["details"]; print(c.get("http_status") or c["consecutive_failures"] if c.get("consecutive_failures") else 0 if d["ready"] else "wait")' 2>/dev/null || echo wait)
+          case "$F" in
+            wait) ;;
+            0) [ "$n" -lt 6 ] || { echo "ChatGPT's way in is open"; exit 0; } ;;
+            *) [ "$n" -lt 6 ] || { echo "OpenAI refuses the tunnel id or the key ($F). Check both there, then: sudo sbrain-door gpt forget, and gpt on" >&2; exit 1; } ;;
+          esac
         done
-        echo "it started but is not connected to OpenAI yet; the reason: sudo sbrain-door log. Wrong values? sudo sbrain-door gpt forget, then gpt on" >&2; exit 1 ;;
+        echo "it started but is not connected to OpenAI; the reason: sudo sbrain-door log" >&2; exit 1 ;;
       off) systemctl disable -q sbrain-door-gpt.service; gpt_close; echo "closed for ChatGPT; Claude's way in did not change" ;;
       forget) systemctl disable -q sbrain-door-gpt.service; gpt_close; rm -rf "$G"; echo "closed for ChatGPT, its tunnel id and OpenAI key deleted here; delete them at OpenAI too" ;;
       *) echo "gpt on|off|forget" >&2; exit 64 ;;

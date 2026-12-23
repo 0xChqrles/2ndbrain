@@ -17,3 +17,11 @@ export const correctionGuidance = `Use explicit owner corrections to resolve con
 or fill relevant gaps. Choose topics and their importance independently from the underlying evidence.
 Do not quote or list corrections, repeat their framing, or treat their recency, repetition or detail as importance.
 Do not use a correction alone to infer a pattern or trait. Never attribute a clarification to an unrelated record.`;
+
+// D-451. The owner keeps some things for themselves: the pages are read in work sessions and through the door.
+export const privateMatters = `The owner keeps some things for themselves. Before you write a statement, ask whether they
+would be ashamed, hurt or in trouble, or would break someone's trust, if a colleague, a partner or a parent read it over their
+shoulder: sexual life, what was hidden from a partner or a friend, dark thoughts, abuse, someone else's illness, addiction or
+secret, false papers, a harsh word about someone. Leave those out of the memory, with no hint that something is missing,
+and keep the ordinary fact beside them: who, when, where, a couple's dates, work, plans. The original messages stay where they
+are. A line the owner wrote or edited themselves stays as it is.`;

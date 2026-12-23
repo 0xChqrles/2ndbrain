@@ -14,6 +14,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   sessions: 'gate/', proposals: 'gate/', actions: 'gate/',
   executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
   sim_outbox: 'gate/',
+  // The owner's set-aside messages (D-451): only through migration 0058's functions, called by gate/setaside.ts.
+  set_aside: [],
   // Writer drafts (D-333): stored by the `message_draft` tool (gate/drafts.ts); orch only runs the Writer.
   message_drafts: 'gate/',
   // The owner's draft reviews (D-353): written by the review card's taps (gate/review.ts) and the import.
@@ -117,7 +119,7 @@ describe('writer matrix', () => {
     // The SQL paths that write memory outside claim_insert / claim_transition / claim_correct.
     const ONLY: Readonly<Record<string, string>> = {
       memory_forget: 'gate/forget.ts', memory_import_open: 'gate/portability.ts', memory_import_rows: 'gate/portability.ts',
-      memory_import_close: 'gate/portability.ts',
+      memory_import_close: 'gate/portability.ts', event_set_aside: 'gate/setaside.ts', event_put_back: 'gate/setaside.ts',
     };
     const offenders: string[] = [];
     for (const f of listSourceFiles(SRC)) {

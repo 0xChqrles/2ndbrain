@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { JOURNAL } from './day.js';
-import { correctionGuidance, memoryLanguage } from './memory-language.js';
+import { correctionGuidance, memoryLanguage, privateMatters } from './memory-language.js';
 import { DeferJobError, enqueue } from './jobs.js';
 import { gitOrThrow, readBlobs } from './knowledge.js';
 import { idsOf, ReportError, type ReportProblem } from './reports.js';
@@ -115,7 +115,7 @@ export async function planReview(dir: string, rev: string, kind: ReviewKind, dat
 export function reviewPrompt(review: Review) {
   return [
     review.kind === 'initial' ? 'Initial retrospective across the entire imported history.' : 'Monthly retrospective for ' + review.period + '.',
-    memoryLanguage, correctionGuidance,
+    memoryLanguage, privateMatters, correctionGuidance,
     'Read the grouped candidates, the source notes in .sbrain/review.json, existing profiles and owner corrections.',
     'Read the listed journals and prior retrospectives. Use memory_get on event ids to resolve important ambiguity.',
     'Compare earlier and later evidence about decisions, changing priorities, relationships, projects and recurring habits.',

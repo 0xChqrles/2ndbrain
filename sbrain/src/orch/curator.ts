@@ -51,7 +51,7 @@ import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepa
   type Review, type ReviewKind } from './retrospective.js';
 import { readPairs } from './relationships.js';
 import { problemLines, repairPrompt, type ReportProblem } from './reports.js';
-import { memoryLanguage } from './memory-language.js';
+import { memoryLanguage, privateMatters } from './memory-language.js';
 import { neonReview } from './neon-review.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
 import { fileSleep, pendingSleep, prepareSleep, sleepProblems, sleepPrompt, type SleepDay } from './sleep.js';
@@ -294,6 +294,7 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
     memoryLanguage,
+    privateMatters,
     `Knowledge curator run for ${what}, night of ${i.date} (${i.timeZone}).`,
     `Base commit ${i.base}; the watermark was ${i.watermark ?? 'not set (every note is new)'}.`,
     '',

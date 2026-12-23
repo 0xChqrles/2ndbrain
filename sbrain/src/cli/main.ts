@@ -79,6 +79,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             recap lines, the lines of knowledge/ notes that copy it) and invalidates their live cards;
                             person: also the name and aliases; source: also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
+           set-aside list | <file> [--confirm]   take messages out of every reader's reach (search, the door, the
+                            nightly reading) without deleting them (D-451): one <event id>[<tab><reason>] per line
+           put-back <file> | --reason <reason> [--confirm]   the inverse
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps
            send-mode [review|auto]   how messages to other people go out (D-353): review (default) puts each on a
@@ -201,6 +204,8 @@ export const main: EntryMain = async (argv) => {
       return runMemoryOpsCommand(argv);
     case 'export':
     case 'forget':
+    case 'set-aside':
+    case 'put-back':
       return runMemoryOpsCommand(argv);
     case 'settings':
       return runSettingsCommand(argv.slice(1));
@@ -327,7 +332,7 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
   const { gateRegistry } = await import('../gate/actions.js');
-  const { runExport, runForget, runImport } = await import('./memory-ops.js');
+  const { runAside, runExport, runForget, runImport } = await import('./memory-ops.js');
   const cfg = loadInstanceConfig();
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
   const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
@@ -335,6 +340,7 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
     const [command, ...rest] = argv;
     if (command === 'export') return await runExport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
     if (command === 'import') return await runImport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
+    if (command === 'set-aside' || command === 'put-back') return await runAside(argv, sql, io, { dataDir: cfg.dataDir });
     return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io,
       { dataDir: cfg.dataDir, knowledgeDir: cfg.knowledgeDir });
   } finally {

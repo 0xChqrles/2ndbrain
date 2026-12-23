@@ -100,12 +100,13 @@ export interface ForgetCounts {
 }
 
 /**
- * The newest forget's audit seq, null before the first (the partial index audit_log_forgotten makes it one index probe).
+ * The newest forget's or set-aside's (D-451) audit seq, null before the first (two partial indexes, two index probes).
  * A forget runs in the CLI's process: what serve keeps in memory (a warm quick-answer conversation, the Knowledge
  * conversation) is dropped by its holder when this moves.
  */
 export async function lastForget(sql: Db): Promise<string | null> {
-  const [r] = await sql<{ seq: string | null }[]>`SELECT max(seq)::text AS seq FROM audit_log WHERE event = 'memory.forget'`;
+  const [r] = await sql<{ seq: string | null }[]>`SELECT greatest(
+    (SELECT max(seq) FROM audit_log WHERE event = 'memory.forget'), (SELECT max(seq) FROM audit_log WHERE event = 'memory.set_aside'))::text AS seq`;
   return r?.seq ?? null;
 }
 

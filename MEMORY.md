@@ -695,6 +695,12 @@ scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`
     show a fragment.
 
   The audit log keeps IDs and hashes only. The backup erasure horizon is the 30-day restic retention, which is documented.
+- **`sbrain set-aside <file>` / `sbrain put-back <file> | --reason <reason>`** (D-451): messages the owner keeps for
+  themselves, out of every reader's reach without being deleted. Migration 0058 moves `events.text` and the words of
+  `event_stages.result` into `set_aside`, and sets `erased_at`; `put-back` restores the rows as they were. `list` counts
+  them by reason. Not reached: `raw_inbound.payload` (read by connectors only), the pages of `knowledge/` (edited by
+  hand or by the rewrite), claims, runs and briefs that already quoted a message, and an exported file imported again
+  under new ids.
 - **Retention:** `sources.retention_days`. A nightly job erases expired raw content. Owner-confirmed claims survive with an `evidence_expired` marker.
 - **Retention matrix (C-12; must be complete before real data, milestone M4).** Every store has a row: store → retention → erasure method.
 

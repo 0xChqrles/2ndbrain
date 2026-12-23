@@ -271,6 +271,16 @@ describe('the door', () => {
       expect((await tool('message_find', { limit: 1 }))['messages']).toHaveLength(1);
     });
 
+    it('never shows a message set aside (D-451), and cannot read where it went', async () => {
+      await db.sql`SELECT event_set_aside(ARRAY[${id['m31']!}]::uuid[], ARRAY['12'])`;
+      expect(await tool('memory_get', { id: id['m31'] })).toEqual({ error: 'not_found' });
+      expect((await tool('memory_get', { id: id['m30'] }))['thread'].map((m: { id: string }) => m.id)).not.toContain(id['m31']);
+      expect(JSON.stringify(await tool('message_find', { query: 'message number 31 boat' }))).not.toContain(id['m31']!);
+      await expect(door`SELECT 1 FROM set_aside`).rejects.toThrow('permission denied');
+      await db.sql`SELECT event_put_back(ARRAY[${id['m31']!}]::uuid[])`;
+      expect(await tool('memory_get', { id: id['m31'] })).toMatchObject({ text: 'message number 31 about the boat' });
+    });
+
     it('still finds a fresh message by a year or a product name', async () => {
       await put('h200', { conv: 'chat:dana', thread: 'gpu', at: '2026-12-23T10:00:00Z', text: 'The H200 quote for 2027 is in, code 555111 aside' });
       for (const query of ['H200 quote', 'quote 2027']) expect((await tool('message_find', { query, source: 'chat' }))['messages'].map((m: { id: string }) => m.id)).toEqual([id['h200']]);

@@ -213,7 +213,7 @@ describe('the door', () => {
       await db.sql`INSERT INTO owner_settings (key, value) VALUES ('time_zone', '"Europe/Paris"') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
       const [dana] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, status, attrs) VALUES ('person', 'Dana Petit', 'unverified', '{}') RETURNING id::text`;
       await db.sql`INSERT INTO knowledge_files (path, section, heading, text, entity_id, scope, commit, changed_at) VALUES
-        ('people/dana.md', 0, NULL, ${`sbrain-entity: ${dana!.id}\n# Dana Petit\n\nA friend. ${'long '.repeat(6_000)}`}, NULL, 'main', ${'a'.repeat(40)}, now()),
+        ('people/dana.md', 0, NULL, ${`sbrain-entity: ${dana!.id}\n# Dana Petit\n\nA friend. ${'long '.repeat(24_000)}`}, NULL, 'main', ${'a'.repeat(40)}, now()),
         ('MEMORY.md', 0, NULL, 'the index', NULL, 'main', ${'a'.repeat(40)}, now())`;
       for (let i = 0; i < 60; i++) {
         await put(`m${i}`, { conv: 'chat:dana', thread: 'chat:dana', author: dana!.id, at: new Date(Date.UTC(2026, 11, 20, 8, i)).toISOString(), text: `message number ${i} about the boat`,
@@ -310,11 +310,11 @@ describe('the door', () => {
       await page('life/2025.md', '# 2025');
       await page('people/zed.md', '# Zed Nobody');
       const r = await tool('about_owner');
-      expect(r['pages'].map((p: { id: string }) => p.id)).toEqual(['life/me.md', 'life/relations.md']);
+      expect(r['pages'].map((p: { id: string }) => p.id)).toEqual(['life/me.md', 'life/relations.md', 'life/2025.md']);
       expect(r['pages'][0].text.length).toBeGreaterThan(30_000);
       expect(r['pages'][0].text).toContain('met Dana Petit');
       expect(r['pages'][0].text).not.toContain('FR14 2004');
-      expect(r).toMatchObject({ more: ['life/2025.md'], profiles: [{ name: 'Dana Petit', id: 'people/dana.md' }] });
+      expect(r).toMatchObject({ profiles: [{ name: 'Dana Petit', id: 'people/dana.md' }] });
       expect(await tool('memory_get', { id: 'life/2025.md' })).toMatchObject({ type: 'page', text: '# 2025' });
       expect(await tool('about_owner', { path: 'USER.md' })).toEqual({ error: 'invalid_arguments' });
     });

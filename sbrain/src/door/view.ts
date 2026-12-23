@@ -13,7 +13,8 @@ export type DoorTool = (typeof DOOR_TOOLS)[number];
 export const PAGE_MAX = 20;
 export const FOUND_CHARS = 4_000;
 export const THREAD_CHARS = 2_000;
-export const TEXT_CHARS = 20_000;
+/** A page or a message whole, in nearly every case (D-454). */
+export const TEXT_CHARS = 100_000;
 /** A sign-in code older than this is dead. */
 const FRESH_MS = 48 * 3_600_000;
 /** What a page of a knowledge file counts for in the daily stop: about as much reading as a page of messages. */
@@ -123,9 +124,10 @@ export async function about(sql: Db, raw: unknown, c: Ctx): Promise<Answer> {
   if (!AboutArgs.safeParse(raw).success) return refused('invalid_arguments');
   const life = await aboutOwner(sql, SCOPE);
   if (life.pages.length === 0) return refused('not_found', 'these pages are not written yet: use memory_get on people/ pages and message_find');
-  return { ok: true, cost: FILE_COST * life.pages.length, ids: [], body: {
+  // The same few pages every time: counted once, or a day of talking would reach the stop.
+  return { ok: true, cost: FILE_COST, ids: [], body: {
     pages: life.pages.map((p) => ({ id: p.path, written_at: localTime(p.changed_at, c.zone), text: masked(p.text) })),
-    more: life.more, profiles: life.profiles.map((p) => ({ name: label(p.name), id: p.path })) } };
+    profiles: life.profiles.map((p) => ({ name: label(p.name), id: p.path })) } };
 }
 
 /** A long text's piece from `from`, and where the next one starts. */

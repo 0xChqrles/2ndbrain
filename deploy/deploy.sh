@@ -44,7 +44,8 @@ cd "$APP"
 
 if [ "$PULL" = 1 ]; then
   say "git pull"
-  [ -z "$REF" ] || git checkout -q "$REF"
+  # Fetched first: a branch pushed since the last deploy is unknown here until then.
+  [ -z "$REF" ] || { git fetch -q origin; git checkout -q "$REF"; }
   git pull -q --ff-only
 fi
 REV=$(git rev-parse --short HEAD 2>/dev/null || echo local)
